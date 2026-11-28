@@ -33,9 +33,54 @@ export interface TimetableSlot {
   courseName: string;
   facultyName: string;
   room: string;
-  type: 'Lecture' | 'Lab' | 'Tutorial';
+  type: 'Lecture' | 'Lab' | 'Tutorial' | 'Study' | 'Club';
   section?: string;
   status: 'Completed' | 'In Progress' | 'Upcoming';
+  isCustom?: boolean;
+}
+
+export interface SyllabusUnit {
+  id: string;
+  title: string;
+  completed: boolean;
+}
+
+export interface SubjectSyllabus {
+  courseCode: string;
+  courseName: string;
+  facultyName: string;
+  credits: number;
+  units: SyllabusUnit[];
+}
+
+export interface StudyPlanItem {
+  id: string;
+  title: string;
+  courseCode: string;
+  targetDate: string;
+  durationMinutes: number;
+  priority: 'High' | 'Medium' | 'Low';
+  completed: boolean;
+  source?: 'Manual' | 'AI';
+}
+
+export interface ExamScheduleItem {
+  id: string;
+  courseCode: string;
+  courseName: string;
+  examType: 'Quiz' | 'Practical' | 'End-Semester';
+  date: string;
+  time: string;
+  venue: string;
+  syllabusScope: string;
+}
+
+export interface UserPreferences {
+  attendanceAlerts: boolean;
+  emailAlerts: boolean;
+  eventReminders: boolean;
+  defaultStartLocationId: string;
+  studyGoalHoursPerDay: number;
 }
 
 export interface SubjectAttendance {
@@ -85,6 +130,7 @@ export interface AssignmentItem {
   section?: string;
   submissionsCount?: number;
   totalStudents?: number;
+  description?: string;
 }
 
 export interface CampusEvent {
@@ -99,6 +145,9 @@ export interface CampusEvent {
   registeredCount: number;
   capacity: number;
   isRegistered?: boolean;
+  checkedIn?: boolean;
+  checkedInAt?: string;
+  passCode?: string;
   imageKey?: 'symposium' | 'hackathon' | 'robotics' | 'campus';
   featuredImage?: boolean;
   highlights?: string[];
@@ -112,6 +161,13 @@ export interface GroupMember {
   department: string;
 }
 
+export interface GroupFileAttachment {
+  name: string;
+  mimeType: string;
+  sizeLabel: string;
+  dataUrl: string;
+}
+
 export interface GroupChatMessage {
   id: string;
   senderId: string;
@@ -120,6 +176,7 @@ export interface GroupChatMessage {
   text: string;
   timestamp: string;
   createdAtIso: string;
+  attachment?: GroupFileAttachment;
 }
 
 export interface CampusGroup {
@@ -202,6 +259,7 @@ export interface LostFoundItem {
   location: string;
   incidentDate: string;
   reportedBy: string;
+  reporterId?: string;
   contactDetails: string;
   reportedAt: string;
   status: 'Open' | 'Claimed' | 'Resolved';
@@ -225,6 +283,7 @@ export interface NotificationItem {
   time: string;
   category: 'Attendance' | 'Assignment' | 'Event' | 'System';
   read: boolean;
+  targetRoute?: string;
 }
 
 export interface FacultyClassSummary {
@@ -293,16 +352,21 @@ export interface StudentDashboardPayload {
     cgpaEstimate: number;
   };
   timetable: TimetableSlot[];
+  weeklyTimetable: TimetableSlot[];
   attendance: SubjectAttendance[];
   attendanceTrend: AttendanceTrendPoint[];
   attendanceHistory: AttendanceHistoryEntry[];
   assignments: AssignmentItem[];
+  syllabus: SubjectSyllabus[];
+  studyPlan: StudyPlanItem[];
+  exams: ExamScheduleItem[];
   events: CampusEvent[];
   groups: GroupMessageSummary[];
   announcements: AnnouncementItem[];
   marketplace: MarketplaceItem[];
   lostAndFound: LostFoundItem[];
   notifications: NotificationItem[];
+  preferences: UserPreferences;
 }
 
 export interface FacultyDashboardPayload {
@@ -325,6 +389,7 @@ export interface FacultyDashboardPayload {
   groups: GroupMessageSummary[];
   announcements: AnnouncementItem[];
   notifications: NotificationItem[];
+  preferences: UserPreferences;
 }
 
 export interface AdminDashboardPayload {
@@ -350,6 +415,7 @@ export interface AdminDashboardPayload {
   lostAndFound: LostFoundItem[];
   announcements: AnnouncementItem[];
   notifications: NotificationItem[];
+  preferences: UserPreferences;
 }
 
 export type RoleDashboardPayload =
@@ -365,6 +431,27 @@ export interface BriefingResponse {
     priority: 'High' | 'Medium' | 'Info';
   }>;
   generatedAt: string;
+  model: string;
+}
+
+export interface NoticeSummaryResponse {
+  announcementId: string;
+  summary: string;
+  keyDates: string[];
+  actionItems: string[];
+  affectedAudience: string;
+  model: string;
+}
+
+export interface AiStudyPlanResponse {
+  strategySummary: string;
+  recommendedTasks: Array<{
+    title: string;
+    courseCode: string;
+    targetDate: string;
+    durationMinutes: number;
+    priority: 'High' | 'Medium' | 'Low';
+  }>;
   model: string;
 }
 

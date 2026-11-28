@@ -7,7 +7,9 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type {
   AdminDashboardPayload,
+  AiStudyPlanResponse,
   AnnouncementItem,
+  AssignmentItem,
   AuthUser,
   BriefingResponse,
   CampusEvent,
@@ -15,16 +17,21 @@ import type {
   DirectoryUserRecord,
   FacultyDashboardPayload,
   GroupChatMessage,
+  GroupFileAttachment,
   GroupMessageSummary,
   LostFoundAiMatch,
   LostFoundCategory,
   LostFoundItem,
   MarketplaceCategory,
   MarketplaceItem,
+  NoticeSummaryResponse,
   NotificationItem,
   PdfStudyResponse,
   QuizGenerateResponse,
   StudentDashboardPayload,
+  StudyPlanItem,
+  TimetableSlot,
+  UserPreferences,
   UserRole,
 } from './src/types/campus.ts';
 import {
@@ -35,7 +42,9 @@ import {
 } from './src/utils/attendanceMath.ts';
 import {
   CLASS_ROSTER,
+  DEFAULT_PREFERENCES,
   DEFAULT_TIMETABLE,
+  DEFAULT_WEEKLY_TIMETABLE,
   DEPARTMENTS_DATA,
   FACULTY_PERFORMANCE,
   FACULTY_SCHEDULE,
@@ -335,6 +344,66 @@ function stripJsonFences(raw: string): string {
     .replace(/\s*```$/, '');
 }
 
+const ALLOWED_ATTACHMENT_MIMES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'text/plain',
+]);
+
+function validateGroupAttachment(input: unknown): GroupFileAttachment | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const raw = input as Partial<GroupFileAttachment>;
+  const name = typeof raw.name === 'string' ? raw.name.trim().replace(/[/\\<>:"|?*]/g, '_').slice(0, 120) : '';
+  const mimeType = typeof raw.mimeType === 'string' ? raw.mimeType.trim().toLowerCase() : '';
+  const dataUrl = typeof raw.dataUrl === 'string' ? raw.dataUrl.trim() : '';
+
+  if (!name) throw new Error('Attachment filename is required.');
+  if (!ALLOWED_ATTACHMENT_MIMES.has(mimeType)) {
+    throw new Error('Only PDF, PNG, JPG, WEBP, and TXT attachments are supported.');
+  }
+  const expectedPrefix = `data:${mimeType};base64,`;
+  if (!dataUrl.toLowerCase().startsWith(expectedPrefix)) {
+    throw new Error('Attachment data does not match its declared file type.');
+  }
+  const base64Body = dataUrl.slice(expectedPrefix.length);
+  if (!/^[A-Za-z0-9+/=]+$/.test(base64Body) || base64Body.length < 4) {
+    throw new Error('Attachment payload is malformed.');
+  }
+  if (base64Body.length > 4_800_000) {
+    throw new Error('Attachment exceeds the 3.5MB limit.');
+  }
+
+  const approxBytes = Math.round((base64Body.length * 3) / 4);
+  const sizeLabel =
+    approxBytes >= 1024 * 1024
+      ? `${(approxBytes / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(approxBytes / 1024))} KB`;
+
+  return { name, mimeType, sizeLabel, dataUrl };
+}
+
+function getUserPreferences(userId: string): UserPreferences {
+  const stored = campusState.userPreferences[userId];
+  return {
+    ...DEFAULT_PREFERENCES,
+    ...(stored ?? {}),
+  };
+}
+
+function buildEventPassCode(eventId: string, identifier: string): string {
+  const digest = crypto
+    .createHash('sha256')
+    .update(`ITER-CB-PASS:${eventId}:${identifier}`)
+    .digest('hex')
+    .slice(0, 6)
+    .toUpperCase();
+  const cleanEvt = eventId.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 6);
+  const cleanId = identifier.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(-4);
+  return `CB-${cleanEvt}-${cleanId}-${digest}`;
+}
+
 // ---------------------------------------------------------------------------
 // Gemini AI Client (Server-Side Only — gemini-4-hydrogen)
 // ---------------------------------------------------------------------------
@@ -494,10 +563,18 @@ function buildGroupSummariesForUser(user: AuthUser): GroupMessageSummary[] {
 // ---------------------------------------------------------------------------
 function buildStudentPayload(user: AuthUser): StudentDashboardPayload {
   const registeredIds = new Set(campusState.eventRegistrations[user.id] ?? []);
-  const eventsWithState = campusState.events.map((evt) => ({
-    ...evt,
-    isRegistered: registeredIds.has(evt.id),
-  }));
+  const userCheckins = campusState.eventCheckins[user.id] ?? {};
+  const eventsWithState = campusState.events.map((evt) => {
+    const isRegistered = registeredIds.has(evt.id);
+    const checkedInAt = userCheckins[evt.id];
+    return {
+      ...evt,
+      isRegistered,
+      checkedIn: Boolean(checkedInAt),
+      checkedInAt,
+      passCode: isRegistered ? buildEventPassCode(evt.id, user.identifier) : undefined,
+    };
+  });
 
   const totalAttended = campusState.studentAttendance.reduce((sum, s) => sum + s.attended, 0);
   const totalClasses = campusState.studentAttendance.reduce((sum, s) => sum + s.total, 0);
@@ -506,12 +583,16 @@ function buildStudentPayload(user: AuthUser): StudentDashboardPayload {
   const groupSummaries = buildGroupSummariesForUser(user);
   const unreadMessages = groupSummaries.reduce((sum, g) => sum + g.unreadCount, 0);
 
+  const readSet = new Set(campusState.readNotifications[user.id] ?? []);
   const lowSubjects = campusState.studentAttendance.filter((s) => s.percentage < 75);
-  const notifications: NotificationItem[] = [
+  const nextPendingAsg = campusState.assignments.find((a) => a.status === 'Pending');
+  const urgentNotice = campusState.announcements.find((a) => a.priority === 'Urgent');
+
+  const rawNotifications: NotificationItem[] = [
     ...(lowSubjects.length > 0
       ? [
           {
-            id: 'ntf-low-att',
+            id: `ntf-low-att-${lowSubjects[0].courseCode.replace(/\s+/g, '')}`,
             title: `Attendance alert in ${lowSubjects[0].courseCode} (${lowSubjects[0].percentage.toFixed(2)}%)`,
             detail: `Attend the next ${getClassesNeededForTarget(
               lowSubjects[0].attended,
@@ -520,26 +601,55 @@ function buildStudentPayload(user: AuthUser): StudentDashboardPayload {
             time: 'Active',
             category: 'Attendance' as const,
             read: false,
+            targetRoute: 'attendance',
+          },
+        ]
+      : []),
+    ...(nextPendingAsg
+      ? [
+          {
+            id: `ntf-asg-${nextPendingAsg.id}`,
+            title: `${nextPendingAsg.courseCode}: ${nextPendingAsg.title.slice(0, 48)}`,
+            detail: `${nextPendingAsg.dueLabel} · ${nextPendingAsg.weightage}`,
+            time: 'Upcoming',
+            category: 'Assignment' as const,
+            read: false,
+            targetRoute: 'academics',
+          },
+        ]
+      : []),
+    ...(urgentNotice
+      ? [
+          {
+            id: `ntf-ann-${urgentNotice.id}`,
+            title: urgentNotice.title.slice(0, 62),
+            detail: `${urgentNotice.authorName} · ${urgentNotice.category} Circular`,
+            time: urgentNotice.postedAt,
+            category: 'System' as const,
+            read: false,
+            targetRoute: 'noticeboard',
           },
         ]
       : []),
     {
-      id: 'ntf-2',
-      title: 'Algorithms Problem Set due in 3 days',
-      detail: 'Dr. Meera Mohanty posted submission guidelines for CSE 3101.',
-      time: '2h ago',
-      category: 'Assignment',
-      read: false,
-    },
-    {
-      id: 'ntf-3',
-      title: 'SOA TechSymposium 2026 Pass Confirmed',
+      id: 'ntf-evt-pass',
+      title: 'SOA TechSymposium 2026 QR Pass Ready',
       detail: 'Bansuri Guru Auditorium check-in opens Dec 04 at 09:00 AM.',
       time: 'Yesterday',
       category: 'Event',
       read: true,
+      targetRoute: 'events',
     },
   ];
+
+  const notifications = rawNotifications.map((n) => ({
+    ...n,
+    read: n.read || readSet.has(n.id),
+  }));
+
+  const customSlots = campusState.customTimetableSlots[user.id] ?? [];
+  const weeklyTimetable: TimetableSlot[] = [...DEFAULT_WEEKLY_TIMETABLE, ...customSlots];
+  const userStudyPlan = campusState.studyPlan[user.id] ?? [];
 
   return {
     role: 'student',
@@ -554,16 +664,21 @@ function buildStudentPayload(user: AuthUser): StudentDashboardPayload {
       cgpaEstimate: 8.64,
     },
     timetable: DEFAULT_TIMETABLE,
+    weeklyTimetable,
     attendance: campusState.studentAttendance,
     attendanceTrend: campusState.attendanceTrend,
     attendanceHistory: campusState.attendanceHistory,
     assignments: campusState.assignments,
+    syllabus: campusState.syllabus,
+    studyPlan: userStudyPlan,
+    exams: campusState.exams,
     events: eventsWithState,
     groups: groupSummaries,
     announcements: campusState.announcements,
     marketplace: campusState.marketplace.filter((m) => m.status === 'Active' || m.sellerId === user.id),
     lostAndFound: campusState.lostAndFound,
     notifications,
+    preferences: getUserPreferences(user.id),
   };
 }
 
@@ -574,6 +689,7 @@ function buildFacultyPayload(user: AuthUser): FacultyDashboardPayload {
       Math.max(1, campusState.facultyClasses.length)
     ).toFixed(1)
   );
+  const readSet = new Set(campusState.readNotifications[user.id] ?? []);
   const notifications: NotificationItem[] = [
     {
       id: 'fntf-1',
@@ -581,7 +697,8 @@ function buildFacultyPayload(user: AuthUser): FacultyDashboardPayload {
       detail: 'Record today’s roll call to sync updated student attendance records.',
       time: '15m ago',
       category: 'Attendance',
-      read: false,
+      read: readSet.has('fntf-1'),
+      targetRoute: 'attendance-mgmt',
     },
     {
       id: 'fntf-2',
@@ -589,7 +706,8 @@ function buildFacultyPayload(user: AuthUser): FacultyDashboardPayload {
       detail: 'Dynamic Programming Problem Set closes Nov 30.',
       time: '1h ago',
       category: 'Assignment',
-      read: false,
+      read: readSet.has('fntf-2'),
+      targetRoute: 'assignments',
     },
   ];
 
@@ -613,6 +731,7 @@ function buildFacultyPayload(user: AuthUser): FacultyDashboardPayload {
     groups: buildGroupSummariesForUser(user),
     announcements: campusState.announcements,
     notifications,
+    preferences: getUserPreferences(user.id),
   };
 }
 
@@ -622,6 +741,7 @@ function buildAdminPayload(user: AuthUser): AdminDashboardPayload {
     Math.max(0, directoryRecords.filter((u) => u.role === 'student').length - 5);
   const totalFaculty = DEPARTMENTS_DATA.reduce((s, d) => s + d.facultyCount, 0);
   const activeGroups = DEPARTMENTS_DATA.reduce((s, d) => s + d.activeGroups, 0) + campusState.groups.length;
+  const readSet = new Set(campusState.readNotifications[user.id] ?? []);
   const notifications: NotificationItem[] = [
     {
       id: 'antf-1',
@@ -629,7 +749,8 @@ function buildAdminPayload(user: AuthUser): AdminDashboardPayload {
       detail: 'Review newly submitted student listings in Marketplace Moderation.',
       time: '25m ago',
       category: 'System',
-      read: false,
+      read: readSet.has('antf-1'),
+      targetRoute: 'marketplace-mod',
     },
     {
       id: 'antf-2',
@@ -637,7 +758,8 @@ function buildAdminPayload(user: AuthUser): AdminDashboardPayload {
       detail: 'Use AI matching or Campus Security desk verification to resolve cases.',
       time: '1h ago',
       category: 'System',
-      read: false,
+      read: readSet.has('antf-2'),
+      targetRoute: 'lost-found-mod',
     },
   ];
 
@@ -664,6 +786,7 @@ function buildAdminPayload(user: AuthUser): AdminDashboardPayload {
     lostAndFound: campusState.lostAndFound,
     announcements: campusState.announcements,
     notifications,
+    preferences: getUserPreferences(user.id),
   };
 }
 
@@ -894,6 +1017,317 @@ async function startServer() {
     res.json(buildAdminPayload(user));
   });
 
+  // -------------------------------------------------------------------------
+  // User Preferences & Persistent Notification Read State
+  // -------------------------------------------------------------------------
+  app.get('/api/user/preferences', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ preferences: getUserPreferences(req.authUser!.id) });
+  });
+
+  app.put('/api/user/preferences', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.authUser!.id;
+    const current = getUserPreferences(userId);
+    const body = req.body ?? {};
+    const studyGoal = Number(body.studyGoalHoursPerDay);
+    const updated: UserPreferences = {
+      attendanceAlerts:
+        typeof body.attendanceAlerts === 'boolean' ? body.attendanceAlerts : current.attendanceAlerts,
+      emailAlerts: typeof body.emailAlerts === 'boolean' ? body.emailAlerts : current.emailAlerts,
+      eventReminders:
+        typeof body.eventReminders === 'boolean' ? body.eventReminders : current.eventReminders,
+      defaultStartLocationId:
+        typeof body.defaultStartLocationId === 'string' && body.defaultStartLocationId.trim().length > 0
+          ? body.defaultStartLocationId.trim().slice(0, 60)
+          : current.defaultStartLocationId,
+      studyGoalHoursPerDay:
+        Number.isFinite(studyGoal) && studyGoal >= 1 && studyGoal <= 10
+          ? Math.round(studyGoal)
+          : current.studyGoalHoursPerDay,
+    };
+    campusState.userPreferences[userId] = updated;
+    saveCampusState(campusState);
+    res.json({ preferences: updated });
+  });
+
+  app.post('/api/notifications/read', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const userId = req.authUser!.id;
+    const rawIds = Array.isArray(req.body?.ids)
+      ? req.body.ids
+      : typeof req.body?.id === 'string'
+        ? [req.body.id]
+        : [];
+    const existing = new Set(campusState.readNotifications[userId] ?? []);
+    for (const id of rawIds) {
+      if (typeof id === 'string' && id.trim()) {
+        existing.add(id.trim().slice(0, 80));
+      }
+    }
+    campusState.readNotifications[userId] = Array.from(existing);
+    saveCampusState(campusState);
+    res.json({ readIds: campusState.readNotifications[userId] });
+  });
+
+  // -------------------------------------------------------------------------
+  // Academic Intelligence Routes (Assignments, Syllabus, Study Planner, Timetable)
+  // -------------------------------------------------------------------------
+  app.post(
+    '/api/academics/assignments',
+    requireAuth,
+    requireRole('faculty', 'admin'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const { courseCode, courseName, title, dueDate, weightage, section, description } = req.body ?? {};
+      if (typeof courseCode !== 'string' || courseCode.trim().length < 3 || courseCode.trim().length > 20) {
+        res.status(400).json({ error: 'Please specify a valid course code (e.g., CSE 3101).' });
+        return;
+      }
+      if (typeof title !== 'string' || title.trim().length < 5 || title.trim().length > 140) {
+        res.status(400).json({ error: 'Assignment title must be between 5 and 140 characters.' });
+        return;
+      }
+      if (typeof dueDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate.trim())) {
+        res.status(400).json({ error: 'Please select a valid due date (YYYY-MM-DD).' });
+        return;
+      }
+
+      const matchingClass = campusState.facultyClasses.find(
+        (c) => c.courseCode.toLowerCase() === courseCode.trim().toLowerCase()
+      );
+      const resolvedCourseName =
+        typeof courseName === 'string' && courseName.trim().length >= 3
+          ? courseName.trim().slice(0, 100)
+          : matchingClass?.courseName ?? courseCode.trim();
+
+      const created: AssignmentItem = {
+        id: `asg-${Date.now()}`,
+        courseCode: courseCode.trim().toUpperCase(),
+        courseName: resolvedCourseName,
+        title: title.trim(),
+        dueDate: dueDate.trim(),
+        dueLabel: `Due ${dueDate.trim()}`,
+        status: 'Pending',
+        weightage:
+          typeof weightage === 'string' && weightage.trim() ? weightage.trim().slice(0, 30) : '10% Internal',
+        section: typeof section === 'string' && section.trim() ? section.trim().slice(0, 20) : 'CSE-5B',
+        submissionsCount: 0,
+        totalStudents: matchingClass?.enrolledCount ?? 64,
+        description:
+          typeof description === 'string' && description.trim() ? description.trim().slice(0, 500) : undefined,
+      };
+
+      campusState.assignments.unshift(created);
+      saveCampusState(campusState);
+      res.status(201).json({ assignment: created });
+    }
+  );
+
+  app.post(
+    '/api/academics/assignments/:assignmentId/status',
+    requireAuth,
+    requireRole('student'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const assignment = campusState.assignments.find((a) => a.id === req.params.assignmentId);
+      if (!assignment) {
+        res.status(404).json({ error: 'Assignment not found.' });
+        return;
+      }
+      const nextStatus = req.body?.status === 'Submitted' ? 'Submitted' : 'Pending';
+      const wasSubmitted = assignment.status === 'Submitted';
+      assignment.status = nextStatus;
+      assignment.dueLabel = nextStatus === 'Submitted' ? 'Submitted' : `Due ${assignment.dueDate}`;
+      if (typeof assignment.submissionsCount === 'number') {
+        if (nextStatus === 'Submitted' && !wasSubmitted) {
+          assignment.submissionsCount = Math.min(
+            assignment.totalStudents ?? 64,
+            assignment.submissionsCount + 1
+          );
+        } else if (nextStatus === 'Pending' && wasSubmitted) {
+          assignment.submissionsCount = Math.max(0, assignment.submissionsCount - 1);
+        }
+      }
+      saveCampusState(campusState);
+      res.json({ assignment });
+    }
+  );
+
+  app.post(
+    '/api/academics/syllabus/toggle',
+    requireAuth,
+    requireRole('student'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const { courseCode, unitId } = req.body ?? {};
+      const subject = campusState.syllabus.find((s) => s.courseCode === courseCode);
+      if (!subject) {
+        res.status(404).json({ error: 'Course syllabus not found.' });
+        return;
+      }
+      const unit = subject.units.find((u) => u.id === unitId);
+      if (!unit) {
+        res.status(404).json({ error: 'Syllabus unit not found.' });
+        return;
+      }
+      unit.completed = !unit.completed;
+      saveCampusState(campusState);
+      res.json({ syllabus: campusState.syllabus });
+    }
+  );
+
+  app.post(
+    '/api/academics/study-plan',
+    requireAuth,
+    requireRole('student'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const userId = req.authUser!.id;
+      const { title, courseCode, targetDate, durationMinutes, priority, source } = req.body ?? {};
+      if (typeof title !== 'string' || title.trim().length < 4 || title.trim().length > 160) {
+        res.status(400).json({ error: 'Study task title must be between 4 and 160 characters.' });
+        return;
+      }
+      const dur = Number(durationMinutes);
+      if (!Number.isFinite(dur) || dur < 15 || dur > 360) {
+        res.status(400).json({ error: 'Duration must be between 15 and 360 minutes.' });
+        return;
+      }
+      const safePriority: StudyPlanItem['priority'] =
+        priority === 'High' || priority === 'Low' ? priority : 'Medium';
+
+      const task: StudyPlanItem = {
+        id: `sp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        title: title.trim(),
+        courseCode:
+          typeof courseCode === 'string' && courseCode.trim() ? courseCode.trim().toUpperCase().slice(0, 16) : 'GENERAL',
+        targetDate:
+          typeof targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(targetDate.trim())
+            ? targetDate.trim()
+            : new Date().toISOString().slice(0, 10),
+        durationMinutes: Math.round(dur),
+        priority: safePriority,
+        completed: false,
+        source: source === 'AI' ? 'AI' : 'Manual',
+      };
+
+      if (!campusState.studyPlan[userId]) campusState.studyPlan[userId] = [];
+      campusState.studyPlan[userId].unshift(task);
+      saveCampusState(campusState);
+      res.status(201).json({ task, studyPlan: campusState.studyPlan[userId] });
+    }
+  );
+
+  app.patch(
+    '/api/academics/study-plan/:taskId',
+    requireAuth,
+    requireRole('student'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const userId = req.authUser!.id;
+      const tasks = campusState.studyPlan[userId] ?? [];
+      const task = tasks.find((t) => t.id === req.params.taskId);
+      if (!task) {
+        res.status(404).json({ error: 'Study task not found.' });
+        return;
+      }
+      task.completed = typeof req.body?.completed === 'boolean' ? req.body.completed : !task.completed;
+      saveCampusState(campusState);
+      res.json({ task, studyPlan: tasks });
+    }
+  );
+
+  app.delete(
+    '/api/academics/study-plan/:taskId',
+    requireAuth,
+    requireRole('student'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const userId = req.authUser!.id;
+      const tasks = campusState.studyPlan[userId] ?? [];
+      const idx = tasks.findIndex((t) => t.id === req.params.taskId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Study task not found.' });
+        return;
+      }
+      tasks.splice(idx, 1);
+      saveCampusState(campusState);
+      res.json({ deletedId: req.params.taskId, studyPlan: tasks });
+    }
+  );
+
+  app.post(
+    '/api/academics/timetable/custom',
+    requireAuth,
+    requireRole('student'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const userId = req.authUser!.id;
+      const { day, startTime, endTime, courseCode, courseName, room, type } = req.body ?? {};
+      const validDays = new Set(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']);
+      if (typeof day !== 'string' || !validDays.has(day)) {
+        res.status(400).json({ error: 'Please select a day from Monday to Saturday.' });
+        return;
+      }
+      const timeRe = /^([01]\d|2[0-3]):[0-5]\d$/;
+      if (typeof startTime !== 'string' || !timeRe.test(startTime) || typeof endTime !== 'string' || !timeRe.test(endTime)) {
+        res.status(400).json({ error: 'Please provide valid start and end times (HH:MM).' });
+        return;
+      }
+      if (startTime >= endTime) {
+        res.status(400).json({ error: 'End time must be after start time.' });
+        return;
+      }
+      if (typeof courseName !== 'string' || courseName.trim().length < 3 || courseName.trim().length > 100) {
+        res.status(400).json({ error: 'Session title must be between 3 and 100 characters.' });
+        return;
+      }
+      const allowedTypes = new Set(['Lecture', 'Lab', 'Tutorial', 'Study', 'Club']);
+      const safeType = allowedTypes.has(type) ? (type as TimetableSlot['type']) : 'Study';
+
+      const slot: TimetableSlot = {
+        id: `ctt-${Date.now()}`,
+        day,
+        startTime,
+        endTime,
+        courseCode:
+          typeof courseCode === 'string' && courseCode.trim()
+            ? courseCode.trim().toUpperCase().slice(0, 16)
+            : safeType.toUpperCase(),
+        courseName: courseName.trim(),
+        facultyName: req.authUser!.fullName,
+        room:
+          typeof room === 'string' && room.trim()
+            ? room.trim().slice(0, 80)
+            : 'Central Library · Reading Hall',
+        type: safeType,
+        section: req.authUser!.section ? `CSE-5${req.authUser!.section}` : 'Personal',
+        status: 'Upcoming',
+        isCustom: true,
+      };
+
+      if (!campusState.customTimetableSlots[userId]) campusState.customTimetableSlots[userId] = [];
+      campusState.customTimetableSlots[userId].push(slot);
+      saveCampusState(campusState);
+      res.status(201).json({
+        slot,
+        weeklyTimetable: [...DEFAULT_WEEKLY_TIMETABLE, ...campusState.customTimetableSlots[userId]],
+      });
+    }
+  );
+
+  app.delete(
+    '/api/academics/timetable/custom/:slotId',
+    requireAuth,
+    requireRole('student'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const userId = req.authUser!.id;
+      const slots = campusState.customTimetableSlots[userId] ?? [];
+      const idx = slots.findIndex((s) => s.id === req.params.slotId);
+      if (idx === -1) {
+        res.status(404).json({ error: 'Custom timetable slot not found.' });
+        return;
+      }
+      slots.splice(idx, 1);
+      saveCampusState(campusState);
+      res.json({
+        deletedId: req.params.slotId,
+        weeklyTimetable: [...DEFAULT_WEEKLY_TIMETABLE, ...slots],
+      });
+    }
+  );
+
   app.post(
     '/api/campus/attendance/mark',
     requireAuth,
@@ -1122,9 +1556,20 @@ async function startServer() {
       return;
     }
 
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    let attachment: GroupFileAttachment | undefined;
+    if (req.body?.attachment) {
+      try {
+        attachment = validateGroupAttachment(req.body.attachment);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid file attachment.' });
+        return;
+      }
+    }
+
+    const text = rawText || (attachment ? `Shared file: ${attachment.name}` : '');
     if (!text || text.length > 1000) {
-      res.status(400).json({ error: 'Message must be between 1 and 1000 characters.' });
+      res.status(400).json({ error: 'Message must be between 1 and 1000 characters (or include a valid attachment).' });
       return;
     }
 
@@ -1136,6 +1581,7 @@ async function startServer() {
       text,
       timestamp: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
       createdAtIso: new Date().toISOString(),
+      attachment,
     };
 
     group.messages.push(msg);
@@ -1362,12 +1808,55 @@ async function startServer() {
       }
 
       campusState.eventRegistrations[userId] = Array.from(currentSet);
+      if (!isRegistered && campusState.eventCheckins[userId]?.[targetEvent.id]) {
+        delete campusState.eventCheckins[userId][targetEvent.id];
+      }
       saveCampusState(campusState);
 
       res.json({
         eventId: targetEvent.id,
         isRegistered,
         registeredCount: targetEvent.registeredCount,
+        passCode: isRegistered ? buildEventPassCode(targetEvent.id, req.authUser!.identifier) : undefined,
+      });
+    }
+  );
+
+  app.post(
+    '/api/campus/events/checkin',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const user = req.authUser!;
+      const { eventId, passCode } = req.body ?? {};
+      const targetEvent = campusState.events.find((e) => e.id === eventId);
+      if (!targetEvent) {
+        res.status(404).json({ error: 'Campus event not found.' });
+        return;
+      }
+
+      const registered = new Set(campusState.eventRegistrations[user.id] ?? []);
+      if (user.role === 'student' && !registered.has(targetEvent.id)) {
+        res.status(403).json({ error: 'You must register for this event before checking in.' });
+        return;
+      }
+
+      const expectedCode = buildEventPassCode(targetEvent.id, user.identifier);
+      const providedCode = typeof passCode === 'string' ? passCode.trim().toUpperCase() : '';
+      if (providedCode !== expectedCode) {
+        res.status(400).json({ error: 'Invalid event QR pass code. Please verify your pass and retry.' });
+        return;
+      }
+
+      const checkedInAt = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+      if (!campusState.eventCheckins[user.id]) campusState.eventCheckins[user.id] = {};
+      campusState.eventCheckins[user.id][targetEvent.id] = checkedInAt;
+      saveCampusState(campusState);
+
+      res.json({
+        eventId: targetEvent.id,
+        checkedIn: true,
+        checkedInAt,
+        message: `Verified QR attendance pass for ${targetEvent.title}.`,
       });
     }
   );
@@ -1470,6 +1959,7 @@ async function startServer() {
           ? incidentDate.trim()
           : new Date().toISOString().slice(0, 10),
       reportedBy: `${user.fullName} (${user.identifier})`,
+      reporterId: user.id,
       contactDetails:
         typeof contactDetails === 'string' && contactDetails.trim().length >= 4
           ? contactDetails.trim().slice(0, 120)
@@ -1483,6 +1973,31 @@ async function startServer() {
     campusState.lostAndFound.unshift(created);
     saveCampusState(campusState);
     res.status(201).json({ item: created });
+  });
+
+  app.post('/api/lost-found/:itemId/status', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const item = campusState.lostAndFound.find((i) => i.id === req.params.itemId);
+    if (!item) {
+      res.status(404).json({ error: 'Lost & Found report not found.' });
+      return;
+    }
+
+    const isOwner = item.reporterId === user.id || item.reportedBy.includes(user.identifier);
+    if (!isOwner && user.role !== 'admin') {
+      res.status(403).json({ error: 'Only the original reporter or campus admin can update this report status.' });
+      return;
+    }
+
+    const nextStatus = req.body?.status;
+    if (nextStatus !== 'Open' && nextStatus !== 'Claimed' && nextStatus !== 'Resolved') {
+      res.status(400).json({ error: 'Status must be Open, Claimed, or Resolved.' });
+      return;
+    }
+
+    item.status = nextStatus;
+    saveCampusState(campusState);
+    res.json({ item });
   });
 
   app.post('/api/lost-found/match', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -1696,26 +2211,87 @@ Return strict JSON in this exact format:
       })
       .join('\n');
 
-    const pendingAssignments = campusState.assignments
-      .filter((a) => a.status === 'Pending')
-      .map((a) => `  * ${a.courseCode}: ${a.title} — ${a.dueLabel} (Due ${a.dueDate}, ${a.weightage})`)
+    const syllabusLines = campusState.syllabus
+      .map((sub) => {
+        const done = sub.units.filter((u) => u.completed).length;
+        const pct = Math.round((done / Math.max(1, sub.units.length)) * 100);
+        const remaining = sub.units
+          .filter((u) => !u.completed)
+          .map((u) => u.title)
+          .join('; ');
+        return `  * ${sub.courseCode} (${sub.courseName}): ${done}/${sub.units.length} units (${pct}%). Remaining: ${remaining || 'All units completed'}`;
+      })
       .join('\n');
 
-    const timetableLines = DEFAULT_TIMETABLE.map(
-      (t) => `  * ${t.startTime}-${t.endTime}: ${t.courseCode} ${t.courseName} (${t.type}, ${t.room}, ${t.status})`
-    ).join('\n');
+    const pendingAssignments = campusState.assignments
+      .filter((a) => a.status === 'Pending')
+      .map((a) => `  * [Pending] ${a.courseCode}: ${a.title} — ${a.dueLabel} (Due ${a.dueDate}, ${a.weightage})`)
+      .join('\n');
 
-    return `LIVE STUDENT ACADEMIC RECORD (${INSTITUTION.shortName}, ${INSTITUTION.academicTerm}):
+    const submittedAssignments = campusState.assignments
+      .filter((a) => a.status !== 'Pending')
+      .map((a) => `  * [${a.status}] ${a.courseCode}: ${a.title}`)
+      .join('\n');
+
+    const examLines = campusState.exams
+      .map((ex) => `  * ${ex.date} (${ex.time}): ${ex.courseCode} ${ex.examType} at ${ex.venue} — Scope: ${ex.syllabusScope}`)
+      .join('\n');
+
+    const customSlots = campusState.customTimetableSlots[user.id] ?? [];
+    const timetableLines = [...DEFAULT_TIMETABLE, ...customSlots]
+      .map(
+        (t) => `  * [${t.day}] ${t.startTime}-${t.endTime}: ${t.courseCode} ${t.courseName} (${t.type}, ${t.room}, ${t.status})`
+      )
+      .join('\n');
+
+    const noticeLines = campusState.announcements
+      .slice(0, 6)
+      .map((n) => `  * [${n.priority} · ${n.category}] ${n.title}: ${n.body.slice(0, 220)}`)
+      .join('\n');
+
+    const registeredIds = new Set(campusState.eventRegistrations[user.id] ?? []);
+    const eventLines = campusState.events
+      .map(
+        (e) =>
+          `  * ${e.title} (${e.date}, ${e.time}, ${e.venue}, ${e.category}) — ${registeredIds.has(e.id) ? 'REGISTERED' : 'Open'}`
+      )
+      .join('\n');
+
+    const studyPlanLines = (campusState.studyPlan[user.id] ?? [])
+      .map(
+        (sp) =>
+          `  * [${sp.completed ? 'Done' : sp.priority}] ${sp.courseCode}: ${sp.title} (Target: ${sp.targetDate}, ${sp.durationMinutes} min)`
+      )
+      .join('\n');
+
+    const prefs = getUserPreferences(user.id);
+
+    return `LIVE STUDENT PORTAL RECORDS (${INSTITUTION.shortName}, ${INSTITUTION.academicTerm}):
 - Student: ${user.fullName} (Reg: ${user.identifier}, ${user.department}, Semester ${user.semester ?? 5}, Section ${user.section ?? 'B'})
 - Overall Attendance: ${totalAttended}/${totalConducted} classes (${overallPct}%)
-- Estimated CGPA: 8.64 / 10.0
-- Subject-wise Attendance (exact calculation, 75% minimum requirement):
+- Estimated CGPA: 8.64 / 10.0 | Daily Study Goal: ${prefs.studyGoalHoursPerDay} hrs/day
+- Subject-wise Attendance (exact calculation, 75% minimum institutional requirement):
 ${subjectLines}
+- Subject-wise Syllabus Completion:
+${syllabusLines}
 - Pending Assignments:
 ${pendingAssignments || '  * None'}
-- Today's Timetable:
+- Submitted Assignments:
+${submittedAssignments || '  * None'}
+- Upcoming Examinations:
+${examLines}
+- Today's Classes & Custom Timetable Slots:
 ${timetableLines}
-- Key Institutional Dates: Attendance freezes Dec 11, 2026; End-Semester Practical Exams begin Dec 16, 2026; SOA TechSymposium 2026 on Dec 04 at Bansuri Guru Auditorium.`;
+- Personal Study Planner Tasks:
+${studyPlanLines || '  * No tasks scheduled yet'}
+- Active University Notices & Circulars:
+${noticeLines}
+- Campus Events:
+${eventLines}
+
+GROUNDING & HONESTY POLICY:
+- Always distinguish verified live portal data above from your AI-generated recommendations.
+- Never fabricate attendance records, grades, circulars, room numbers, or official dates that are not present in the context above. If asked for institutional data not present here, say it is not currently in the portal records.`;
   }
 
   app.post('/api/ai/briefing', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -2108,6 +2684,197 @@ Ensure there are exactly ${count} objects in "questions", each with exactly 4 op
       res.status(formatted.status).json({ error: formatted.error });
     }
   });
+
+  app.post('/api/ai/summarize-notice', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const { announcementId, title, body } = req.body ?? {};
+    const existingNotice =
+      typeof announcementId === 'string'
+        ? campusState.announcements.find((a) => a.id === announcementId)
+        : undefined;
+
+    const noticeTitle = existingNotice?.title ?? (typeof title === 'string' ? title.trim() : '');
+    const noticeBody = existingNotice?.body ?? (typeof body === 'string' ? body.trim() : '');
+    const audienceHint = existingNotice?.audience ?? 'ITER Students';
+
+    if (!noticeTitle || noticeBody.length < 15) {
+      res.status(400).json({ error: 'Please select a valid university notice to summarize.' });
+      return;
+    }
+
+    const prompt = `Summarize this official ${INSTITUTION.shortName} university notice strictly using ONLY the facts stated in the notice text. Do not invent any dates, policies, or requirements.
+
+NOTICE TITLE: ${noticeTitle}
+AUDIENCE: ${audienceHint}
+NOTICE TEXT:
+${noticeBody}
+
+Return ONLY a strict JSON object with this exact shape:
+{"summary":"2 concise sentences summarizing the notice","keyDates":["Date / Deadline 1","Date / Deadline 2"],"actionItems":["Clear action student must take 1","Clear action 2"],"affectedAudience":"Short description of who this applies to"}`;
+
+    try {
+      const { text: rawText, model: modelUsed } = await generateWithModelFallback(ai, {
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'You summarize university administrative notices accurately. Never invent facts not present in the notice. Return strict JSON with keys: summary, keyDates, actionItems, affectedAudience.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              keyDates: { type: Type.ARRAY, items: { type: Type.STRING } },
+              actionItems: { type: Type.ARRAY, items: { type: Type.STRING } },
+              affectedAudience: { type: Type.STRING },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse(stripJsonFences(rawText || '{}')) as Partial<NoticeSummaryResponse>;
+      const payload: NoticeSummaryResponse = {
+        announcementId: existingNotice?.id ?? 'custom',
+        summary: parsed.summary?.trim() || noticeBody.slice(0, 180),
+        keyDates: Array.isArray(parsed.keyDates) ? parsed.keyDates.filter(Boolean).slice(0, 5) : [],
+        actionItems: Array.isArray(parsed.actionItems) ? parsed.actionItems.filter(Boolean).slice(0, 5) : [],
+        affectedAudience: parsed.affectedAudience?.trim() || audienceHint,
+        model: modelUsed,
+      };
+      res.json(payload);
+    } catch (err) {
+      console.error('Gemini notice summary error:', err);
+      const formatted = formatGeminiError(
+        err,
+        'Gemini AI could not summarize this university notice right now.'
+      );
+      res.status(formatted.status).json({ error: formatted.error });
+    }
+  });
+
+  app.post(
+    '/api/ai/study-plan',
+    requireAuth,
+    requireRole('student'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(503).json({
+          error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+        });
+        return;
+      }
+
+      const user = req.authUser!;
+      const focusNotes =
+        typeof req.body?.focusNotes === 'string' ? req.body.focusNotes.trim().slice(0, 300) : '';
+      const autoSave = Boolean(req.body?.autoSave);
+
+      const prompt = `${buildLiveStudentAcademicContext(user)}
+
+${focusNotes ? `Student custom study focus: ${focusNotes}` : 'Generate a balanced 5-task personalized study plan prioritizing urgent assignment deadlines, upcoming Quiz-2 / Practical exams, and incomplete syllabus units.'}
+
+Return ONLY a strict JSON object with this exact shape:
+{"strategySummary":"2 concise sentences explaining how this plan balances attendance recovery, deadlines, and exam preparation","recommendedTasks":[{"title":"Concrete study task","courseCode":"CSE 3101","targetDate":"2026-11-29","durationMinutes":75,"priority":"High"}]}
+Generate between 4 and 5 concrete tasks using valid course codes from the student's courses above and realistic dates between 2026-11-28 and 2026-12-15.`;
+
+      try {
+        const { text: rawText, model: modelUsed } = await generateWithModelFallback(ai, {
+          contents: prompt,
+          config: {
+            systemInstruction:
+              'You are an academic study planner for ITER, SOA University. Build actionable study tasks strictly aligned with the student’s actual pending assignments, incomplete syllabus units, and upcoming exams. Return strict JSON.',
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                strategySummary: { type: Type.STRING },
+                recommendedTasks: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      courseCode: { type: Type.STRING },
+                      targetDate: { type: Type.STRING },
+                      durationMinutes: { type: Type.INTEGER },
+                      priority: { type: Type.STRING },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
+
+        const parsed = JSON.parse(stripJsonFences(rawText || '{}')) as {
+          strategySummary?: string;
+          recommendedTasks?: Array<{
+            title?: string;
+            courseCode?: string;
+            targetDate?: string;
+            durationMinutes?: number;
+            priority?: string;
+          }>;
+        };
+
+        const sanitizedTasks = (parsed.recommendedTasks ?? [])
+          .filter((t) => t && typeof t.title === 'string' && t.title.trim().length >= 4)
+          .slice(0, 5)
+          .map((t) => {
+            const p = (t.priority ?? '').trim().toLowerCase();
+            return {
+              title: t.title!.trim().slice(0, 150),
+              courseCode: (t.courseCode ?? 'CSE 3101').trim().toUpperCase().slice(0, 16),
+              targetDate:
+                typeof t.targetDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(t.targetDate.trim())
+                  ? t.targetDate.trim()
+                  : '2026-11-30',
+              durationMinutes: Math.max(30, Math.min(180, Number(t.durationMinutes) || 60)),
+              priority: (p === 'high' ? 'High' : p === 'low' ? 'Low' : 'Medium') as 'High' | 'Medium' | 'Low',
+            };
+          });
+
+        if (autoSave && sanitizedTasks.length > 0) {
+          if (!campusState.studyPlan[user.id]) campusState.studyPlan[user.id] = [];
+          for (const st of sanitizedTasks) {
+            campusState.studyPlan[user.id].unshift({
+              id: `sp-ai-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
+              ...st,
+              completed: false,
+              source: 'AI',
+            });
+          }
+          saveCampusState(campusState);
+        }
+
+        const payload: AiStudyPlanResponse = {
+          strategySummary:
+            parsed.strategySummary?.trim() ||
+            'Prioritizes upcoming assignment deadlines, CSE 3101 Quiz-2 readiness, and incomplete DBMS/OS syllabus units.',
+          recommendedTasks: sanitizedTasks,
+          model: modelUsed,
+        };
+        res.json({
+          ...payload,
+          studyPlan: autoSave ? campusState.studyPlan[user.id] : undefined,
+        });
+      } catch (err) {
+        console.error('Gemini study plan error:', err);
+        const formatted = formatGeminiError(
+          err,
+          'Gemini AI could not generate your personalized study plan right now.'
+        );
+        res.status(formatted.status).json({ error: formatted.error });
+      }
+    }
+  );
 
   // -------------------------------------------------------------------------
   // Vite Middleware (Dev) or Static Dist Serving (Prod)

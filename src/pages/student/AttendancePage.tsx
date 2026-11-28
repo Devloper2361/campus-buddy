@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { AlertTriangle, Calculator, CheckCircle2, Clock } from 'lucide-react';
+import { AlertTriangle, Calculator, CheckCircle2, Clock, Sparkles } from 'lucide-react';
 import type { StudentDashboardPayload } from '../../types/campus';
 import {
   formatAttendancePercent,
@@ -24,9 +24,10 @@ import { SectionPanel, StatCard } from '../../components/ui/Primitives';
 
 interface AttendancePageProps {
   data: StudentDashboardPayload;
+  onOpenAiPrompt?: (payload: { tab: 'tutor' | 'assignment'; subject?: string; prompt: string }) => void;
 }
 
-export function AttendancePage({ data }: AttendancePageProps) {
+export function AttendancePage({ data, onOpenAiPrompt }: AttendancePageProps) {
   const [selectedCourseCode, setSelectedCourseCode] = useState<string>(
     data.attendance.find((s) => s.percentage < 75)?.courseCode ?? data.attendance[0]?.courseCode ?? 'CUSTOM'
   );
@@ -100,17 +101,35 @@ export function AttendancePage({ data }: AttendancePageProps) {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedCourseCode(totals.below75[0].courseCode);
-              setSimAttendMore(getClassesNeededForTarget(totals.below75[0].attended, totals.below75[0].total));
-              setSimMissMore(0);
-            }}
-            className="shrink-0 rounded-lg bg-red-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-800 whitespace-nowrap"
-          >
-            Simulate Recovery
-          </button>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {onOpenAiPrompt && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenAiPrompt({
+                    tab: 'tutor',
+                    subject: totals.below75[0].courseCode,
+                    prompt: `Create an attendance recovery plan for ${totals.below75[0].courseCode} (${totals.below75[0].attended}/${totals.below75[0].total}, currently ${formatAttendancePercent(totals.below75[0].attended, totals.below75[0].total)}) before the Dec 11 attendance freeze.`,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3.5 py-2 text-xs font-semibold text-red-800 hover:bg-red-50 whitespace-nowrap"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Ask AI Recovery Plan
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCourseCode(totals.below75[0].courseCode);
+                setSimAttendMore(getClassesNeededForTarget(totals.below75[0].attended, totals.below75[0].total));
+                setSimMissMore(0);
+              }}
+              className="rounded-lg bg-red-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-800 whitespace-nowrap"
+            >
+              Simulate Recovery
+            </button>
+          </div>
         </div>
       )}
 

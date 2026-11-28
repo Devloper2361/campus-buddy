@@ -8,7 +8,10 @@ import { AuthPage } from './pages/AuthPage';
 import { AppShell } from './components/layout/AppShell';
 import { DashboardSkeleton } from './components/ui/Primitives';
 import { StudentDashboard } from './pages/student/StudentDashboard';
+import { AcademicsPage } from './pages/student/AcademicsPage';
 import { AttendancePage } from './pages/student/AttendancePage';
+import { TimetablePage } from './pages/student/TimetablePage';
+import { NoticeboardPage } from './pages/student/NoticeboardPage';
 import { MarketplacePage } from './pages/student/MarketplacePage';
 import { EventsPage } from './pages/student/EventsPage';
 import { LostFoundPage } from './pages/student/LostFoundPage';
@@ -16,7 +19,7 @@ import { CampusMapPage, type MapNavigationTarget } from './pages/student/CampusM
 import { FacultyDashboard } from './pages/faculty/FacultyDashboard';
 import { FacultyAttendancePage } from './pages/faculty/FacultyAttendancePage';
 import { AdminDashboard } from './pages/admin/AdminDashboard';
-import { AIAssistantPage } from './pages/shared/AIAssistantPage';
+import { AIAssistantPage, type AiInitialPrompt } from './pages/shared/AIAssistantPage';
 import { GroupsPage } from './pages/shared/GroupsPage';
 import { ProfileSettingsPage } from './pages/shared/ProfileSettingsPage';
 import { ModuleWorkspacePage } from './pages/shared/ModuleWorkspacePage';
@@ -26,6 +29,7 @@ function CampusWorkspace() {
   const [activeRoute, setActiveRoute] = useState<string>('dashboard');
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [mapTarget, setMapTarget] = useState<MapNavigationTarget | null>(null);
+  const [aiInitialPrompt, setAiInitialPrompt] = useState<AiInitialPrompt | null>(null);
   const [dashboardData, setDashboardData] = useState<RoleDashboardPayload | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
@@ -56,6 +60,7 @@ function CampusWorkspace() {
       setActiveRoute('dashboard');
       setActiveGroupId(null);
       setMapTarget(null);
+      setAiInitialPrompt(null);
       setDashboardData(null);
       return;
     }
@@ -80,7 +85,7 @@ function CampusWorkspace() {
     [user]
   );
 
-  const handleOpenSellerChat = useCallback(
+  const handleOpenGroup = useCallback(
     (groupId: string) => {
       if (!user || user.role !== 'student') return;
       setActiveGroupId(groupId);
@@ -90,11 +95,21 @@ function CampusWorkspace() {
     [user]
   );
 
-  const handleNavigateToVenue = useCallback(
-    (locationId: string, eventTitle: string) => {
+  const handleNavigateToMapLocation = useCallback(
+    (locationId: string, label?: string) => {
       if (!user || user.role !== 'student') return;
-      setMapTarget({ locationId, eventTitle, nonce: Date.now() });
+      setMapTarget({ locationId, eventTitle: label ?? 'Campus Destination', nonce: Date.now() });
       setActiveRoute('campus-map');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [user]
+  );
+
+  const handleOpenAiPrompt = useCallback(
+    (payload: { tab: 'tutor' | 'assignment'; subject?: string; prompt: string }) => {
+      if (!user || user.role !== 'student') return;
+      setAiInitialPrompt({ ...payload, nonce: Date.now() });
+      setActiveRoute('ai-assistant');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [user]
@@ -146,13 +161,19 @@ function CampusWorkspace() {
 
     // Account & AI Routes
     if (activeRoute === 'ai-assistant' && user.role === 'student') {
-      return <AIAssistantPage user={user} />;
+      return (
+        <AIAssistantPage
+          user={user}
+          initialPrompt={aiInitialPrompt}
+          onClearInitialPrompt={() => setAiInitialPrompt(null)}
+        />
+      );
     }
     if (activeRoute === 'profile') {
       return <ProfileSettingsPage mode="profile" />;
     }
     if (activeRoute === 'settings' && (user.role === 'student' || user.role === 'admin')) {
-      return <ProfileSettingsPage mode="settings" />;
+      return <ProfileSettingsPage mode="settings" onPreferencesUpdated={loadOverview} />;
     }
 
     // Role-Isolated Dashboards
@@ -164,6 +185,9 @@ function CampusWorkspace() {
             data={dashboardData}
             onNavigate={handleNavigate}
             onRefresh={loadOverview}
+            onNavigateToLocation={handleNavigateToMapLocation}
+            onOpenGroup={handleOpenGroup}
+            onOpenAiPrompt={handleOpenAiPrompt}
           />
         );
       }
@@ -187,10 +211,43 @@ function CampusWorkspace() {
       );
     }
 
-    // Dedicated Phase 2 Purpose-Built Modules
+    // Dedicated Purpose-Built Student Modules
     if (dashboardData.role === 'student') {
+      if (activeRoute === 'academics') {
+        return (
+          <AcademicsPage
+            data={dashboardData}
+            onRefresh={loadOverview}
+            onNavigateToLocation={handleNavigateToMapLocation}
+            onOpenAiPrompt={handleOpenAiPrompt}
+          />
+        );
+      }
       if (activeRoute === 'attendance') {
-        return <AttendancePage data={dashboardData} />;
+        return (
+          <AttendancePage
+            data={dashboardData}
+            onOpenAiPrompt={handleOpenAiPrompt}
+          />
+        );
+      }
+      if (activeRoute === 'timetable') {
+        return (
+          <TimetablePage
+            data={dashboardData}
+            onRefresh={loadOverview}
+            onNavigateToLocation={handleNavigateToMapLocation}
+          />
+        );
+      }
+      if (activeRoute === 'noticeboard') {
+        return (
+          <NoticeboardPage
+            data={dashboardData}
+            onNavigate={handleNavigate}
+            onNavigateToLocation={handleNavigateToMapLocation}
+          />
+        );
       }
       if (activeRoute === 'groups') {
         return (
@@ -205,8 +262,9 @@ function CampusWorkspace() {
         return (
           <MarketplacePage
             user={user}
-            onOpenSellerChat={handleOpenSellerChat}
+            onOpenSellerChat={handleOpenGroup}
             onSyncOverview={loadOverview}
+            onNavigateToLocation={handleNavigateToMapLocation}
           />
         );
       }
@@ -215,12 +273,18 @@ function CampusWorkspace() {
           <EventsPage
             data={dashboardData}
             onRefresh={loadOverview}
-            onNavigateToVenue={handleNavigateToVenue}
+            onNavigateToVenue={handleNavigateToMapLocation}
           />
         );
       }
       if (activeRoute === 'lost-found') {
-        return <LostFoundPage user={user} onSyncOverview={loadOverview} />;
+        return (
+          <LostFoundPage
+            user={user}
+            onSyncOverview={loadOverview}
+            onNavigateToLocation={handleNavigateToMapLocation}
+          />
+        );
       }
       if (activeRoute === 'campus-map') {
         return (
@@ -275,6 +339,9 @@ function CampusWorkspace() {
       activeRoute={activeRoute}
       onNavigate={handleNavigate}
       dashboardData={dashboardData}
+      onNavigateToLocation={handleNavigateToMapLocation}
+      onOpenGroup={handleOpenGroup}
+      onNotificationsRead={loadOverview}
     >
       {renderPage()}
     </AppShell>

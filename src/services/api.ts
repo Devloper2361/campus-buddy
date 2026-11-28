@@ -1,18 +1,26 @@
 import type {
+  AiStudyPlanResponse,
   AnnouncementItem,
+  AssignmentItem,
   AuthUser,
   BriefingResponse,
   CampusEvent,
   CampusGroup,
   GroupChatMessage,
+  GroupFileAttachment,
   LostFoundAiMatch,
   LostFoundCategory,
   LostFoundItem,
   MarketplaceCategory,
   MarketplaceItem,
+  NoticeSummaryResponse,
   PdfStudyResponse,
   QuizGenerateResponse,
   RoleDashboardPayload,
+  StudyPlanItem,
+  SubjectSyllabus,
+  TimetableSlot,
+  UserPreferences,
   UserRole,
 } from '../types/campus';
 
@@ -148,6 +156,111 @@ export const apiClient = {
     });
   },
 
+  // Preferences & Notifications
+  getPreferences(): Promise<{ preferences: UserPreferences }> {
+    return requestJson('/api/user/preferences');
+  },
+
+  updatePreferences(payload: Partial<UserPreferences>): Promise<{ preferences: UserPreferences }> {
+    return requestJson('/api/user/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  markNotificationsRead(ids: string[]): Promise<{ readIds: string[] }> {
+    return requestJson('/api/notifications/read', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+  },
+
+  // Academics: Assignments, Syllabus, Study Plan & Timetable
+  createAssignment(payload: {
+    courseCode: string;
+    courseName?: string;
+    title: string;
+    dueDate: string;
+    weightage?: string;
+    section?: string;
+    description?: string;
+  }): Promise<{ assignment: AssignmentItem }> {
+    return requestJson('/api/academics/assignments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  toggleAssignmentStatus(
+    assignmentId: string,
+    status: 'Pending' | 'Submitted'
+  ): Promise<{ assignment: AssignmentItem }> {
+    return requestJson(`/api/academics/assignments/${encodeURIComponent(assignmentId)}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    });
+  },
+
+  toggleSyllabusUnit(courseCode: string, unitId: string): Promise<{ syllabus: SubjectSyllabus[] }> {
+    return requestJson('/api/academics/syllabus/toggle', {
+      method: 'POST',
+      body: JSON.stringify({ courseCode, unitId }),
+    });
+  },
+
+  addStudyPlanItem(payload: {
+    title: string;
+    courseCode: string;
+    targetDate: string;
+    durationMinutes: number;
+    priority: StudyPlanItem['priority'];
+    source?: 'Manual' | 'AI';
+  }): Promise<{ task: StudyPlanItem; studyPlan: StudyPlanItem[] }> {
+    return requestJson('/api/academics/study-plan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  toggleStudyPlanItem(
+    taskId: string,
+    completed?: boolean
+  ): Promise<{ task: StudyPlanItem; studyPlan: StudyPlanItem[] }> {
+    return requestJson(`/api/academics/study-plan/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ completed }),
+    });
+  },
+
+  deleteStudyPlanItem(taskId: string): Promise<{ deletedId: string; studyPlan: StudyPlanItem[] }> {
+    return requestJson(`/api/academics/study-plan/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  addCustomTimetableSlot(payload: {
+    day: string;
+    startTime: string;
+    endTime: string;
+    courseCode?: string;
+    courseName: string;
+    room?: string;
+    type?: TimetableSlot['type'];
+  }): Promise<{ slot: TimetableSlot; weeklyTimetable: TimetableSlot[] }> {
+    return requestJson('/api/academics/timetable/custom', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteCustomTimetableSlot(
+    slotId: string
+  ): Promise<{ deletedId: string; weeklyTimetable: TimetableSlot[] }> {
+    return requestJson(`/api/academics/timetable/custom/${encodeURIComponent(slotId)}`, {
+      method: 'DELETE',
+    });
+  },
+
   // Groups & Messaging
   getGroups(): Promise<{ groups: CampusGroup[] }> {
     return requestJson('/api/groups');
@@ -174,11 +287,12 @@ export const apiClient = {
 
   sendGroupMessage(
     groupId: string,
-    text: string
+    text: string,
+    attachment?: GroupFileAttachment
   ): Promise<{ message: GroupChatMessage; groups: CampusGroup[] }> {
     return requestJson(`/api/groups/${encodeURIComponent(groupId)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, attachment }),
     });
   },
 
@@ -237,10 +351,20 @@ export const apiClient = {
   // Events
   toggleEventRegistration(
     eventId: string
-  ): Promise<{ eventId: string; isRegistered: boolean; registeredCount: number }> {
+  ): Promise<{ eventId: string; isRegistered: boolean; registeredCount: number; passCode?: string }> {
     return requestJson('/api/campus/events/toggle', {
       method: 'POST',
       body: JSON.stringify({ eventId }),
+    });
+  },
+
+  checkInCampusEvent(
+    eventId: string,
+    passCode: string
+  ): Promise<{ eventId: string; checkedIn: boolean; checkedInAt: string; message: string }> {
+    return requestJson('/api/campus/events/checkin', {
+      method: 'POST',
+      body: JSON.stringify({ eventId, passCode }),
     });
   },
 
@@ -278,6 +402,16 @@ export const apiClient = {
     return requestJson('/api/lost-found', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  updateLostFoundStatus(
+    itemId: string,
+    status: LostFoundItem['status']
+  ): Promise<{ item: LostFoundItem }> {
+    return requestJson(`/api/lost-found/${encodeURIComponent(itemId)}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
     });
   },
 
@@ -359,6 +493,27 @@ export const apiClient = {
     questionCount?: number;
   }): Promise<QuizGenerateResponse> {
     return requestJson('/api/ai/quiz-generate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  summarizeNotice(payload: {
+    announcementId?: string;
+    title?: string;
+    body?: string;
+  }): Promise<NoticeSummaryResponse> {
+    return requestJson<NoticeSummaryResponse>('/api/ai/summarize-notice', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  generateAiStudyPlan(payload: {
+    focusNotes?: string;
+    autoSave?: boolean;
+  }): Promise<AiStudyPlanResponse & { studyPlan?: StudyPlanItem[] }> {
+    return requestJson('/api/ai/study-plan', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

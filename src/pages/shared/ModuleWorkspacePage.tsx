@@ -62,6 +62,15 @@ export function ModuleWorkspacePage({
   const [evtCategory, setEvtCategory] = useState<CampusEvent['category']>('Technical');
   const [evtCapacity, setEvtCapacity] = useState('150');
 
+  // Faculty Assignment creation state
+  const [asgCourseCode, setAsgCourseCode] = useState('CSE 3101');
+  const [asgCourseName, setAsgCourseName] = useState('Design & Analysis of Algorithms');
+  const [asgTitle, setAsgTitle] = useState('');
+  const [asgDueDate, setAsgDueDate] = useState('2026-12-08');
+  const [asgWeightage, setAsgWeightage] = useState('10 Marks');
+  const [asgSection, setAsgSection] = useState('CSE 5B');
+  const [asgDescription, setAsgDescription] = useState('');
+
   const navMeta = useMemo(
     () => ROLE_NAVIGATION[user.role].find((item) => item.id === routeId),
     [user.role, routeId]
@@ -156,6 +165,35 @@ export function ModuleWorkspacePage({
       await onRefresh();
     } catch (err) {
       setNotice(err instanceof ApiError ? err.message : 'Unable to create event.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCreateAssignment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
+    if (asgTitle.trim().length < 4) {
+      setNotice('Please provide an assignment title (at least 4 characters).');
+      return;
+    }
+    setBusyId('create-asg');
+    try {
+      await apiClient.createAssignment({
+        courseCode: asgCourseCode.trim(),
+        courseName: asgCourseName.trim(),
+        title: asgTitle.trim(),
+        dueDate: asgDueDate.trim(),
+        weightage: asgWeightage.trim(),
+        section: asgSection.trim(),
+        description: asgDescription.trim() || undefined,
+      });
+      setAsgTitle('');
+      setAsgDescription('');
+      setNotice('Assignment published. Students in this section now see it in Academics & Dashboard.');
+      await onRefresh();
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'Unable to publish assignment.');
     } finally {
       setBusyId(null);
     }
@@ -584,27 +622,147 @@ export function ModuleWorkspacePage({
       }
 
       if (routeId === 'assignments') {
+        const courseMap: Record<string, string> = {
+          'CSE 3101': 'Design & Analysis of Algorithms',
+          'CSE 3104': 'Operating Systems',
+          'CSE 3108': 'Database Management Systems',
+          'CSE 3112': 'Computer Networks',
+          'CSE 3115': 'Software Engineering',
+        };
         return (
-          <SectionPanel
-            title="Coursework & Assignment Evaluations"
-            subtitle="Monitor student submissions across CSE 5th Semester sections"
-            bodyClassName="divide-y divide-slate-100"
-          >
-            {data.assignments.map((asg) => (
-              <div key={asg.id} className="flex flex-col justify-between gap-2 px-5 py-4 sm:flex-row sm:items-center">
-                <div>
-                  <p className="text-sm font-semibold text-navy-900">{asg.title}</p>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    <span className="font-mono text-slate-700">{asg.courseCode}</span> · {asg.section} ·{' '}
-                    {asg.weightage}
-                  </p>
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <SectionPanel
+              title="Publish New Assignment"
+              subtitle="Syncs immediately to Student Dashboard, Academics, and Gemini AI"
+              className="lg:col-span-5"
+              bodyClassName="p-5"
+            >
+              <form onSubmit={handleCreateAssignment} className="space-y-3.5">
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="fac-asg-course" className="block text-xs font-medium text-slate-700">
+                      Course
+                    </label>
+                    <select
+                      id="fac-asg-course"
+                      value={asgCourseCode}
+                      onChange={(e) => {
+                        const code = e.target.value;
+                        setAsgCourseCode(code);
+                        setAsgCourseName(courseMap[code] ?? code);
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-navy-900"
+                    >
+                      {Object.entries(courseMap).map(([code, name]) => (
+                        <option key={code} value={code}>
+                          {code} · {name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="fac-asg-sec" className="block text-xs font-medium text-slate-700">
+                      Section
+                    </label>
+                    <input
+                      id="fac-asg-sec"
+                      type="text"
+                      required
+                      value={asgSection}
+                      onChange={(e) => setAsgSection(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-navy-900"
+                    />
+                  </div>
                 </div>
-                <span className="font-mono text-xs font-semibold text-navy-900 tabular-nums">
-                  {asg.submissionsCount}/{asg.totalStudents} submitted · Due {asg.dueDate}
-                </span>
-              </div>
-            ))}
-          </SectionPanel>
+                <div>
+                  <label htmlFor="fac-asg-title" className="block text-xs font-medium text-slate-700">
+                    Assignment Title
+                  </label>
+                  <input
+                    id="fac-asg-title"
+                    type="text"
+                    required
+                    value={asgTitle}
+                    onChange={(e) => setAsgTitle(e.target.value)}
+                    placeholder="e.g., Graph Shortest Path Lab Exercise"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-navy-900 focus:border-electric-600 focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="fac-asg-due" className="block text-xs font-medium text-slate-700">
+                      Due Date
+                    </label>
+                    <input
+                      id="fac-asg-due"
+                      type="date"
+                      required
+                      value={asgDueDate}
+                      onChange={(e) => setAsgDueDate(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-navy-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="fac-asg-wt" className="block text-xs font-medium text-slate-700">
+                      Weightage
+                    </label>
+                    <input
+                      id="fac-asg-wt"
+                      type="text"
+                      required
+                      value={asgWeightage}
+                      onChange={(e) => setAsgWeightage(e.target.value)}
+                      placeholder="10 Marks"
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-navy-900"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="fac-asg-desc" className="block text-xs font-medium text-slate-700">
+                    Submission Instructions (Optional)
+                  </label>
+                  <textarea
+                    id="fac-asg-desc"
+                    rows={3}
+                    value={asgDescription}
+                    onChange={(e) => setAsgDescription(e.target.value)}
+                    placeholder="Deliverables, rubric notes, or lab guidelines..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-navy-900 focus:border-electric-600 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busyId === 'create-asg'}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-navy-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>{busyId === 'create-asg' ? 'Publishing...' : 'Publish Assignment'}</span>
+                </button>
+              </form>
+            </SectionPanel>
+
+            <SectionPanel
+              title="Coursework & Assignment Evaluations"
+              subtitle="Live assignment feed synced across student dashboards"
+              className="lg:col-span-7"
+              bodyClassName="divide-y divide-slate-100"
+            >
+              {data.assignments.map((asg) => (
+                <div key={asg.id} className="flex flex-col justify-between gap-2 px-5 py-4 sm:flex-row sm:items-center">
+                  <div>
+                    <p className="text-sm font-semibold text-navy-900">{asg.title}</p>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      <span className="font-mono text-slate-700">{asg.courseCode}</span> · {asg.section} ·{' '}
+                      {asg.weightage}
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs font-semibold text-navy-900 tabular-nums">
+                    {asg.submissionsCount}/{asg.totalStudents} submitted · Due {asg.dueDate}
+                  </span>
+                </div>
+              ))}
+            </SectionPanel>
+          </div>
         );
       }
 

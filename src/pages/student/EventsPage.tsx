@@ -1,11 +1,15 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import {
+  AlertCircle,
   Calendar,
   CheckCircle2,
   Clock,
   MapPin,
   Navigation,
+  QrCode,
   Search,
+  ShieldCheck,
   Ticket,
   Users,
   X,
@@ -37,6 +41,11 @@ export function EventsPage({ data, onRefresh, onNavigateToVenue }: EventsPagePro
   const [selectedCategory, setSelectedCategory] = useState<'All' | CampusEvent['category']>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedEvent, setSelectedEvent] = useState<CampusEvent | null>(null);
+  const [passEventId, setPassEventId] = useState<string | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [verifyCodeInput, setVerifyCodeInput] = useState('');
+  const [checkingIn, setCheckingIn] = useState(false);
+  const [checkInError, setCheckInError] = useState<string | null>(null);
   const [busyEventId, setBusyEventId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -71,6 +80,62 @@ export function EventsPage({ data, onRefresh, onNavigateToVenue }: EventsPagePro
     return data.events.find((e) => e.id === selectedEvent.id) ?? selectedEvent;
   }, [data.events, selectedEvent]);
 
+  const activePassEvent = useMemo(() => {
+    if (!passEventId) return null;
+    return data.events.find((e) => e.id === passEventId && e.isRegistered) ?? null;
+  }, [data.events, passEventId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!activePassEvent || !activePassEvent.passCode) {
+      setQrDataUrl('');
+      return;
+    }
+    const payload = `CAMPUS_BUDDY|EVENT:${activePassEvent.id}|PASS:${activePassEvent.passCode}|VENUE:${activePassEvent.venue}`;
+    void QRCode.toDataURL(payload, {
+      width: 220,
+      margin: 2,
+      color: { dark: '#0B1F3A', light: '#FFFFFF' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePassEvent]);
+
+  const openQrPass = (evt: CampusEvent, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setCheckInError(null);
+    setVerifyCodeInput(evt.passCode ?? '');
+    setPassEventId(evt.id);
+  };
+
+  const handleVerifyCheckIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePassEvent) return;
+    setCheckingIn(true);
+    setCheckInError(null);
+    try {
+      const codeToVerify = verifyCodeInput.trim() || activePassEvent.passCode || '';
+      const res = await apiClient.checkInCampusEvent(activePassEvent.id, codeToVerify);
+      setNotice(
+        `Attendance verified for "${activePassEvent.title}" at ${res.checkedInAt}.`
+      );
+      await onRefresh();
+    } catch (err) {
+      setCheckInError(
+        err instanceof ApiError ? err.message : 'Unable to verify attendance check-in.'
+      );
+    } finally {
+      setCheckingIn(false);
+    }
+  };
+
   const handleToggleRegistration = async (evt: CampusEvent, e?: React.MouseEvent) => {
     e?.stopPropagation();
     setBusyEventId(evt.id);
@@ -79,7 +144,7 @@ export function EventsPage({ data, onRefresh, onNavigateToVenue }: EventsPagePro
       const res = await apiClient.toggleEventRegistration(evt.id);
       setNotice(
         res.isRegistered
-          ? `Registered for "${evt.title}". Seat confirmed.`
+          ? `Registered for "${evt.title}". Digital QR attendance pass is ready.`
           : `Cancelled your registration for "${evt.title}".`
       );
       await onRefresh();
@@ -158,6 +223,16 @@ export function EventsPage({ data, onRefresh, onNavigateToVenue }: EventsPagePro
                       ? 'Registered (Click to Cancel)'
                       : 'Reserve Seat Now'}
                 </button>
+                {featuredEvent.isRegistered && (
+                  <button
+                    type="button"
+                    onClick={() => openQrPass(featuredEvent)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-4 py-2.5 text-xs font-semibold text-emerald-100 hover:bg-emerald-500/30 transition-colors whitespace-nowrap"
+                  >
+                    <QrCode className="h-3.5 w-3.5" />
+                    <span>{featuredEvent.checkedIn ? 'Checked In · Pass' : 'View QR Pass'}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedEvent(featuredEvent)}
@@ -321,9 +396,17 @@ export function EventsPage({ data, onRefresh, onNavigateToVenue }: EventsPagePro
                     {evt.category}
                   </div>
                   {evt.isRegistered && (
-                    <div className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs">
-                      <CheckCircle2 className="h-3 w-3" />
-                      <span>Registered</span>
+                    <div
+                      className={`absolute right-3 top-3 inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs ${
+                        evt.checkedIn ? 'bg-navy-900' : 'bg-emerald-600'
+                      }`}
+                    >
+                      {evt.checkedIn ? (
+                        <ShieldCheck className="h-3 w-3 text-emerald-400" />
+                      ) : (
+                        <CheckCircle2 className="h-3 w-3" />
+                      )}
+                      <span>{evt.checkedIn ? 'Checked In' : 'Registered'}</span>
                     </div>
                   )}
                 </div>
@@ -385,6 +468,16 @@ export function EventsPage({ data, onRefresh, onNavigateToVenue }: EventsPagePro
                       >
                         Event Details
                       </button>
+                      {evt.isRegistered && (
+                        <button
+                          type="button"
+                          onClick={(e) => openQrPass(evt, e)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition-colors whitespace-nowrap"
+                        >
+                          <QrCode className="h-3.5 w-3.5" />
+                          <span>{evt.checkedIn ? 'Verified Pass' : 'QR Pass'}</span>
+                        </button>
+                      )}
                       {onNavigateToVenue && resolveVenueToLocation(evt.venue) && (
                         <button
                           type="button"
@@ -396,7 +489,7 @@ export function EventsPage({ data, onRefresh, onNavigateToVenue }: EventsPagePro
                           className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-electric-600 hover:bg-blue-100 transition-colors whitespace-nowrap"
                         >
                           <Navigation className="h-3.5 w-3.5" />
-                          <span>Navigate to Venue</span>
+                          <span>Navigate</span>
                         </button>
                       )}
                       <button
@@ -412,7 +505,7 @@ export function EventsPage({ data, onRefresh, onNavigateToVenue }: EventsPagePro
                         {busyEventId === evt.id
                           ? 'Updating...'
                           : evt.isRegistered
-                            ? 'Cancel Registration'
+                            ? 'Cancel'
                             : seatsLeft === 0
                               ? 'Full'
                               : 'Register'}
@@ -509,6 +602,20 @@ export function EventsPage({ data, onRefresh, onNavigateToVenue }: EventsPagePro
                   {activeModalEvent.registeredCount} of {activeModalEvent.capacity} seats reserved
                 </span>
                 <div className="flex flex-wrap items-center gap-2.5">
+                  {activeModalEvent.isRegistered && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = activeModalEvent;
+                        setSelectedEvent(null);
+                        openQrPass(target);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition-colors"
+                    >
+                      <QrCode className="h-3.5 w-3.5" />
+                      <span>{activeModalEvent.checkedIn ? 'Checked-In Pass' : 'Open QR Pass'}</span>
+                    </button>
+                  )}
                   {onNavigateToVenue && resolveVenueToLocation(activeModalEvent.venue) && (
                     <button
                       type="button"
@@ -543,6 +650,121 @@ export function EventsPage({ data, onRefresh, onNavigateToVenue }: EventsPagePro
                   </button>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Digital QR Attendance Pass Modal */}
+      {activePassEvent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="qr-pass-heading"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/65 p-4 backdrop-blur-xs"
+          onClick={() => setPassEventId(null)}
+        >
+          <div
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between bg-navy-900 px-6 py-4 text-white">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-blue-300">
+                  ITER Digital Event Attendance Pass
+                </p>
+                <h2 id="qr-pass-heading" className="mt-1 font-display text-base font-bold">
+                  {activePassEvent.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPassEventId(null)}
+                aria-label="Close QR pass"
+                className="rounded-lg p-1 text-slate-300 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 p-5 text-center">
+                {qrDataUrl ? (
+                  <img
+                    src={qrDataUrl}
+                    alt={`QR attendance pass for ${activePassEvent.title}`}
+                    className="h-48 w-48 rounded-lg border border-slate-200 bg-white p-2 shadow-xs"
+                  />
+                ) : (
+                  <div className="flex h-48 w-48 items-center justify-center rounded-lg border border-slate-200 bg-white text-xs text-slate-400">
+                    Generating QR pass...
+                  </div>
+                )}
+
+                <p className="mt-3 text-[11px] uppercase tracking-wider text-slate-500">
+                  Pass Verification Code
+                </p>
+                <p className="mt-0.5 font-mono text-sm font-bold tracking-wider text-navy-900">
+                  {activePassEvent.passCode ?? 'PENDING'}
+                </p>
+
+                <div className="mt-3 text-xs text-slate-600 space-y-0.5">
+                  <p className="font-medium text-navy-900">
+                    {activePassEvent.date} · {activePassEvent.time}
+                  </p>
+                  <p>{activePassEvent.venue}</p>
+                </div>
+              </div>
+
+              {activePassEvent.checkedIn ? (
+                <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-900">
+                  <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">Venue Attendance Verified</p>
+                    <p className="mt-0.5 text-emerald-800">
+                      Checked in on {activePassEvent.checkedInAt}. Recorded in your Campus Buddy
+                      event history.
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={handleVerifyCheckIn} className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="qr-checkin-code"
+                      className="block text-xs font-semibold text-navy-900"
+                    >
+                      Venue Check-In Verification
+                    </label>
+                    <p className="mt-0.5 text-[11px] text-slate-500">
+                      Present this QR at the venue desk or confirm your pass code below to record
+                      attendance.
+                    </p>
+                    <input
+                      id="qr-checkin-code"
+                      type="text"
+                      value={verifyCodeInput}
+                      onChange={(e) => setVerifyCodeInput(e.target.value)}
+                      placeholder="Enter pass code (e.g., CB-...)"
+                      className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs uppercase text-navy-900 focus:border-electric-600 focus:outline-none"
+                    />
+                  </div>
+                  {checkInError && (
+                    <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{checkInError}</span>
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={checkingIn}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-electric-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 transition-colors disabled:opacity-60"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>{checkingIn ? 'Verifying Check-In...' : 'Verify Venue Check-In'}</span>
+                  </button>
+                </form>
+              )}
             </div>
           </div>
         </div>

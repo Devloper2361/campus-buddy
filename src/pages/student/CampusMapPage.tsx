@@ -24,6 +24,7 @@ import {
   ITER_DEFAULT_ZOOM,
   getCampusLocationById,
   resolveTimetableRoom,
+  resolveVenueToLocation,
   type CampusLocation,
   type CampusLocationCategory,
 } from '../../data/campusLocations';
@@ -205,7 +206,7 @@ interface ClassroomDirectoryEntry {
   timing?: string;
   facultyName?: string;
   locationId: string;
-  source: 'timetable' | 'campus';
+  source: 'timetable' | 'exam' | 'campus';
 }
 
 export function CampusMapPage({
@@ -232,9 +233,11 @@ export function CampusMapPage({
     initialTarget?.eventTitle ?? null
   );
 
-  // Navigation state
+  // Navigation state (respects persisted user default starting building)
   const [startMode, setStartMode] = useState<'manual' | 'gps'>('manual');
-  const [startLocationId, setStartLocationId] = useState<string>('loc-admin-building');
+  const [startLocationId, setStartLocationId] = useState<string>(
+    data.preferences?.defaultStartLocationId || 'loc-admin-building'
+  );
   const [destinationId, setDestinationId] = useState<string>(
     initialTarget?.locationId ?? 'loc-block-c'
   );
@@ -299,15 +302,19 @@ export function CampusMapPage({
     []
   );
 
-  // Build Classroom Directory from live timetable + campus building rooms
+  // Build Classroom & Exam Hall Directory from weekly timetable, exams, and campus rooms
   const classroomEntries = useMemo<ClassroomDirectoryEntry[]>(() => {
     const entries: ClassroomDirectoryEntry[] = [];
     const seenKeys = new Set<string>();
 
-    for (const slot of data.timetable) {
+    const allTimetableSlots =
+      data.weeklyTimetable && data.weeklyTimetable.length > 0 ? data.weeklyTimetable : data.timetable;
+
+    for (const slot of allTimetableSlots) {
       const resolved = resolveTimetableRoom(slot.room);
       if (resolved) {
         const key = `${slot.courseCode}-${resolved.roomLabel}`.toLowerCase();
+        if (seenKeys.has(key)) continue;
         seenKeys.add(key);
         entries.push({
           id: `cls-tt-${slot.id}`,
@@ -315,10 +322,27 @@ export function CampusMapPage({
           subjectName: slot.courseName,
           buildingName: resolved.location.buildingName,
           roomNumber: resolved.roomLabel,
-          timing: `${slot.startTime}–${slot.endTime} · ${slot.type}`,
+          timing: `${slot.day} · ${slot.startTime}–${slot.endTime} · ${slot.type}`,
           facultyName: slot.facultyName,
           locationId: resolved.location.id,
           source: 'timetable',
+        });
+      }
+    }
+
+    // Add upcoming exam halls
+    for (const exam of data.exams ?? []) {
+      const resolved = resolveTimetableRoom(exam.venue);
+      if (resolved) {
+        entries.push({
+          id: `cls-ex-${exam.id}`,
+          courseCode: `${exam.courseCode} EXAM`,
+          subjectName: `${exam.courseName} (${exam.examType})`,
+          buildingName: resolved.location.buildingName,
+          roomNumber: resolved.roomLabel,
+          timing: `${exam.date} · ${exam.time}`,
+          locationId: resolved.location.id,
+          source: 'exam',
         });
       }
     }
@@ -344,7 +368,7 @@ export function CampusMapPage({
     }
 
     return entries;
-  }, [data.timetable]);
+  }, [data.timetable, data.weeklyTimetable, data.exams]);
 
   const filteredClassrooms = useMemo(() => {
     const q = classroomQuery.trim().toLowerCase();
@@ -849,10 +873,48 @@ export function CampusMapPage({
                   </div>
                 )}
 
+                {/* Quick Campus Facility Shortcuts */}
+                {selectedCategory === 'All' && !searchQuery.trim() && (
+                  <div className="px-4 py-3">
+                    <p className="text-[11px] font-semibold text-slate-500">Quick Campus Facilities</p>
+                    <div className="mt-2 grid grid-cols-2 gap-1.5">
+                      {[
+                        { id: 'loc-central-library', label: 'Central Library' },
+                        { id: 'loc-main-canteen', label: 'Main Canteen' },
+                        { id: 'loc-boys-hostel', label: 'Boys Hostels' },
+                        { id: 'loc-girls-hostel', label: 'Girls Hostels' },
+                        { id: 'loc-bansuri-auditorium', label: 'Auditorium' },
+                        { id: 'loc-medical-centre', label: 'Medical Centre' },
+                      ].map((item) => {
+                        const loc = getCampusLocationById(item.id);
+                        if (!loc) return null;
+                        return (
+                          <button
+                            key={loc.id}
+                            type="button"
+                            onClick={() => {
+                              recordSearchTerm(loc.name);
+                              focusLocationOnMap(loc);
+                            }}
+                            className="flex items-center gap-2 rounded-lg border border-slate-200 px-2.5 py-2 text-left text-xs font-medium text-navy-900 hover:border-electric-600 hover:bg-slate-50 transition-colors"
+                          >
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-xs"
+                              style={{ backgroundColor: CATEGORY_META[loc.category].color }}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Popular Destinations */}
                 {selectedCategory === 'All' && !searchQuery.trim() && (
                   <div className="px-4 py-3">
-                    <p className="text-[11px] font-semibold text-slate-500">Popular Destinations</p>
+                    <p className="text-[11px] font-semibold text-slate-500">Popular Academic Destinations</p>
                     <div className="mt-2 grid grid-cols-2 gap-1.5">
                       {popularLocations.slice(0, 6).map((loc) => (
                         <button
@@ -1154,6 +1216,35 @@ export function CampusMapPage({
                   </div>
                 </div>
               )}
+
+              {/* Upcoming Event Venues Quick Navigation */}
+              {data.events.length > 0 && (
+                <div className="border-t border-slate-200 pt-4">
+                  <p className="text-[11px] font-semibold text-slate-500">Upcoming Event Venues</p>
+                  <div className="mt-2 space-y-2">
+                    {data.events.slice(0, 4).map((evt) => {
+                      const loc = resolveVenueToLocation(evt.venue);
+                      if (!loc) return null;
+                      return (
+                        <button
+                          key={evt.id}
+                          type="button"
+                          onClick={() => {
+                            setEventBannerTitle(`${evt.title} (${evt.date})`);
+                            handleQuickNavigateTo(loc);
+                          }}
+                          className="w-full rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-left hover:border-electric-600 hover:bg-white transition-colors"
+                        >
+                          <p className="truncate text-xs font-semibold text-navy-900">{evt.title}</p>
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            {evt.venue} · {evt.date}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1201,8 +1292,16 @@ export function CampusMapPage({
                           <span className="font-mono font-bold text-electric-600">
                             {entry.courseCode}
                           </span>
-                          <span className="font-medium text-slate-500">
-                            {entry.source === 'timetable' ? 'Your Timetable' : 'Campus Room'}
+                          <span
+                            className={`font-medium ${
+                              entry.source === 'exam' ? 'text-amber-700' : 'text-slate-500'
+                            }`}
+                          >
+                            {entry.source === 'timetable'
+                              ? 'Weekly Timetable'
+                              : entry.source === 'exam'
+                                ? 'Exam Venue'
+                                : 'Campus Room'}
                           </span>
                         </div>
                         <p className="mt-1 text-xs font-semibold text-navy-900">{entry.subjectName}</p>
@@ -1265,7 +1364,7 @@ export function CampusMapPage({
             <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-slate-200/90 bg-white/95 px-3 py-2 text-[11px] text-slate-700 shadow-sm backdrop-blur-xs">
               <Info className="h-3.5 w-3.5 shrink-0 text-electric-600" />
               <span>
-                <span className="font-semibold text-navy-900">ITER Campus Anchor Verified</span> (20.2503°N, 85.8000°E) · Internal building pins are demonstration markers.
+                <span className="font-semibold text-navy-900">2 Verified ITER Anchor Pins</span> (Auditorium &amp; Admin Gate) · 14 internal buildings are demonstration markers.
               </span>
             </div>
             {tileError && (

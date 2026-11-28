@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
@@ -35,10 +35,11 @@ const SUBJECT_OPTIONS = [
 ];
 
 const PERSONAL_PROMPTS = [
-  'What is my overall attendance right now?',
-  'Which subject has my lowest attendance and how many classes do I need to reach 75%?',
+  'What is my overall attendance right now and which subject needs recovery for 75%?',
   'Which assignments are pending and what should I prioritize first?',
-  'Summarize my academic performance and create a 4-day revision plan for upcoming exams.',
+  'What university notices or exam dates do I need to watch this week?',
+  'Review my syllabus completion and recommend a 4-day study plan for upcoming exams.',
+  'Which upcoming ITER campus events match my CSE 5th Sem profile?',
 ];
 
 const ACADEMIC_PROMPTS = [
@@ -46,6 +47,13 @@ const ACADEMIC_PROMPTS = [
   'Walk through B+ Tree insertion and why databases prefer B+ Trees over BSTs.',
   'Explain Deadlock avoidance using Banker’s Algorithm with a small numerical example.',
 ];
+
+export interface AiInitialPrompt {
+  tab: 'tutor' | 'assignment';
+  subject?: string;
+  prompt: string;
+  nonce: number;
+}
 
 /**
  * Clean safe JSX formatter for AI responses (no dangerouslySetInnerHTML).
@@ -160,7 +168,15 @@ function FormattedAiText({ text }: { text: string }) {
   );
 }
 
-export function AIAssistantPage({ user }: { user: AuthUser }) {
+export function AIAssistantPage({
+  user,
+  initialPrompt,
+  onClearInitialPrompt,
+}: {
+  user: AuthUser;
+  initialPrompt?: AiInitialPrompt | null;
+  onClearInitialPrompt?: () => void;
+}) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('tutor');
 
   // 1. Tutor & Personal Assistant State
@@ -169,7 +185,7 @@ export function AIAssistantPage({ user }: { user: AuthUser }) {
     {
       id: 'welcome-ai',
       sender: 'assistant',
-      text: `Hello ${user.fullName.split(' ')[0]}. I am your Campus Buddy Academic AI powered by Gemini. I have access to your live ITER attendance, assignments, and timetable — ask me a personal academic question or any engineering topic to begin.`,
+      text: `Hello ${user.fullName.split(' ')[0]}. I am your Campus Buddy Academic AI powered by Gemini. I have read-only access to your live ITER attendance, syllabus progress, assignments, exams, timetable, notices, and campus events — ask any personal academic or engineering question to begin.`,
       timestamp: 'Now',
       modeLabel: 'Academic Tutor',
     },
@@ -205,6 +221,30 @@ export function AIAssistantPage({ user }: { user: AuthUser }) {
   const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [quizLoading, setQuizLoading] = useState(false);
   const [quizError, setQuizError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!initialPrompt) return;
+    setActiveTab(initialPrompt.tab);
+    if (initialPrompt.tab === 'assignment') {
+      if (initialPrompt.subject) {
+        const matched = SUBJECT_OPTIONS.find((s) =>
+          s.toLowerCase().includes(initialPrompt.subject!.split(' ')[0].toLowerCase())
+        );
+        if (matched) setAssignSubject(matched);
+      }
+      setAssignQuestion(initialPrompt.prompt);
+    } else {
+      if (initialPrompt.subject) {
+        const matched = SUBJECT_OPTIONS.find((s) =>
+          s.toLowerCase().includes(initialPrompt.subject!.split(' ')[0].toLowerCase())
+        );
+        if (matched) setSelectedSubject(matched);
+      }
+      setChatInput(initialPrompt.prompt);
+    }
+    onClearInitialPrompt?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPrompt?.nonce]);
 
   const sendChatMessage = async (
     promptText: string,
@@ -418,7 +458,10 @@ export function AIAssistantPage({ user }: { user: AuthUser }) {
               Campus Buddy Academic AI
             </h1>
             <p className="mt-1 text-sm text-slate-600">
-              Concept tutoring, step-by-step assignment help, PDF study notes, interactive quizzes, and live attendance/deadline intelligence.
+              Concept tutoring, step-by-step assignment help, PDF study notes, interactive quizzes, and live attendance, exam, syllabus, and notice intelligence.
+            </p>
+            <p className="mt-1.5 text-[11px] text-slate-500">
+              Grounded in your live Campus Buddy portal records. AI guidance is advisory and never replaces official ITER university records.
             </p>
           </div>
           <div className="flex flex-wrap gap-1.5 rounded-lg bg-slate-100 p-1">

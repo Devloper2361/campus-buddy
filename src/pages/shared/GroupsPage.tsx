@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Download,
+  FileText,
   Lock,
+  Paperclip,
   Plus,
   Search,
   Send,
@@ -11,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient, ApiError } from '../../services/api';
-import type { AuthUser, CampusGroup } from '../../types/campus';
+import type { AuthUser, CampusGroup, GroupFileAttachment } from '../../types/campus';
 
 interface GroupsPageProps {
   user: AuthUser;
@@ -37,11 +40,15 @@ export function GroupsPage({ user, initialGroupId, onSyncOverview }: GroupsPageP
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(initialGroupId ?? null);
   const [showMembers, setShowMembers] = useState(false);
+  const [showThreadSearch, setShowThreadSearch] = useState(false);
+  const [threadSearchQuery, setThreadSearchQuery] = useState('');
 
   // Composer state
   const [messageText, setMessageText] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState<GroupFileAttachment | null>(null);
   const [sending, setSending] = useState(false);
   const [composerError, setComposerError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Create group modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -130,16 +137,76 @@ export function GroupsPage({ user, initialGroupId, onSyncOverview }: GroupsPageP
     }
   };
 
+  const handleAttachFile = (file: File | undefined) => {
+    setComposerError(null);
+    if (!file) return;
+    const allowedMimes = new Set([
+      'application/pdf',
+      'image/png',
+      'image/jpeg',
+      'image/webp',
+      'text/plain',
+    ]);
+    if (!allowedMimes.has(file.type)) {
+      setComposerError('Only PDF, PNG, JPG, WEBP, or TXT files can be shared in groups.');
+      return;
+    }
+    if (file.size > 2.5 * 1024 * 1024) {
+      setComposerError('File is too large. Please attach a file under 2.5MB.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        setComposerError('Could not read the selected file.');
+        return;
+      }
+      const sizeLabel =
+        file.size >= 1024 * 1024
+          ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+          : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+      setPendingAttachment({
+        name: file.name,
+        mimeType: file.type,
+        sizeLabel,
+        dataUrl,
+      });
+    };
+    reader.onerror = () => setComposerError('Failed to read selected attachment.');
+    reader.readAsDataURL(file);
+  };
+
+  const handleDownloadAttachment = (att: GroupFileAttachment) => {
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = att.dataUrl;
+      anchor.download = att.name;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+    } catch {
+      setComposerError('Unable to download attachment right now.');
+    }
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedGroup || !messageText.trim() || sending) return;
+    if (!selectedGroup || (!messageText.trim() && !pendingAttachment) || sending) return;
 
     setSending(true);
     setComposerError(null);
     try {
-      const res = await apiClient.sendGroupMessage(selectedGroup.id, messageText.trim());
+      const res = await apiClient.sendGroupMessage(
+        selectedGroup.id,
+        messageText.trim(),
+        pendingAttachment ?? undefined
+      );
       setGroups(res.groups);
       setMessageText('');
+      setPendingAttachment(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       void onSyncOverview();
     } catch (err) {
       setComposerError(err instanceof ApiError ? err.message : 'Unable to send message.');
@@ -195,6 +262,18 @@ export function GroupsPage({ user, initialGroupId, onSyncOverview }: GroupsPageP
       );
     });
   }, [groups, listTab, searchQuery]);
+
+  const visibleMessages = useMemo(() => {
+    if (!selectedGroup) return [];
+    const q = threadSearchQuery.trim().toLowerCase();
+    if (!q) return selectedGroup.messages;
+    return selectedGroup.messages.filter(
+      (m) =>
+        m.text.toLowerCase().includes(q) ||
+        m.senderName.toLowerCase().includes(q) ||
+        (m.attachment?.name.toLowerCase().includes(q) ?? false)
+    );
+  }, [selectedGroup, threadSearchQuery]);
 
   const canPostInSelected =
     selectedGroup &&
@@ -364,6 +443,23 @@ export function GroupsPage({ user, initialGroupId, onSyncOverview }: GroupsPageP
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
+                    onClick={() => {
+                      setShowThreadSearch((v) => !v);
+                      if (showThreadSearch) setThreadSearchQuery('');
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                      showThreadSearch
+                        ? 'border-electric-600 bg-blue-50 text-navy-900'
+                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                    aria-label="Search messages in this group"
+                  >
+                    <Search className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Search</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setShowMembers((v) => !v)}
                     className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                       showMembers
@@ -397,6 +493,37 @@ export function GroupsPage({ user, initialGroupId, onSyncOverview }: GroupsPageP
                   )}
                 </div>
               </div>
+
+              {/* In-Thread Message Search Bar */}
+              {showThreadSearch && (
+                <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-5 py-2.5">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <input
+                    type="search"
+                    value={threadSearchQuery}
+                    onChange={(e) => setThreadSearchQuery(e.target.value)}
+                    placeholder="Search messages, senders, or shared filenames in this channel..."
+                    className="flex-1 bg-transparent text-xs text-navy-900 placeholder:text-slate-400 focus:outline-none"
+                    autoFocus
+                  />
+                  {threadSearchQuery && (
+                    <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                      {visibleMessages.length} found
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setThreadSearchQuery('');
+                      setShowThreadSearch(false);
+                    }}
+                    className="rounded p-1 text-slate-400 hover:text-navy-900"
+                    aria-label="Close message search"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
 
               {/* Optional Collapsible Members Bar */}
               {showMembers && (
@@ -432,13 +559,16 @@ export function GroupsPage({ user, initialGroupId, onSyncOverview }: GroupsPageP
 
               {/* Messages Feed */}
               <div className="flex-1 overflow-y-auto bg-slate-50/50 p-5 space-y-4">
-                {selectedGroup.messages.length === 0 ? (
+                {visibleMessages.length === 0 ? (
                   <p className="py-16 text-center text-xs text-slate-500">
-                    No messages yet. Start the conversation below.
+                    {threadSearchQuery
+                      ? `No messages match "${threadSearchQuery}" in this channel.`
+                      : 'No messages yet. Start the conversation below.'}
                   </p>
                 ) : (
-                  selectedGroup.messages.map((msg) => {
+                  visibleMessages.map((msg) => {
                     const isSelf = msg.senderId === user.id;
+                    const isImageAtt = msg.attachment?.mimeType.startsWith('image/');
                     return (
                       <div
                         key={msg.id}
@@ -462,6 +592,49 @@ export function GroupsPage({ user, initialGroupId, onSyncOverview }: GroupsPageP
                           }`}
                         >
                           <p className="whitespace-pre-wrap">{msg.text}</p>
+
+                          {msg.attachment && (
+                            <div className="mt-2.5">
+                              {isImageAtt ? (
+                                <div className="space-y-2">
+                                  <img
+                                    src={msg.attachment.dataUrl}
+                                    alt={msg.attachment.name}
+                                    className="max-h-56 rounded-lg border border-white/15 object-contain"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadAttachment(msg.attachment!)}
+                                    className={`inline-flex items-center gap-1.5 text-[11px] font-semibold underline ${
+                                      isSelf ? 'text-blue-200' : 'text-electric-600'
+                                    }`}
+                                  >
+                                    <Download className="h-3 w-3" />
+                                    {msg.attachment.name} ({msg.attachment.sizeLabel})
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadAttachment(msg.attachment!)}
+                                  className={`flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                                    isSelf
+                                      ? 'border-white/20 bg-white/10 text-white hover:bg-white/15'
+                                      : 'border-slate-200 bg-slate-50 text-navy-900 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <FileText className="h-4 w-4 shrink-0" />
+                                    <span className="truncate font-medium">{msg.attachment.name}</span>
+                                  </span>
+                                  <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] opacity-80">
+                                    {msg.attachment.sizeLabel}
+                                    <Download className="h-3.5 w-3.5" />
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                         <span className="mt-1 font-mono text-[10px] text-slate-400 tabular-nums">
                           {msg.timestamp}
@@ -500,24 +673,68 @@ export function GroupsPage({ user, initialGroupId, onSyncOverview }: GroupsPageP
                     </span>
                   </div>
                 ) : (
-                  <form onSubmit={handleSendMessage} className="flex items-center gap-2.5">
-                    <input
-                      type="text"
-                      value={messageText}
-                      onChange={(e) => setMessageText(e.target.value)}
-                      placeholder={`Message ${selectedGroup.name}...`}
-                      aria-label="Write group message"
-                      className="flex-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-navy-900 placeholder:text-slate-400 focus:border-electric-600 focus:outline-none focus:ring-2 focus:ring-electric-600/20"
-                    />
-                    <button
-                      type="submit"
-                      disabled={sending || !messageText.trim()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-electric-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                      <span>{sending ? 'Sending...' : 'Send'}</span>
-                    </button>
-                  </form>
+                  <div className="space-y-2.5">
+                    {pendingAttachment && (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-navy-900">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <FileText className="h-4 w-4 shrink-0 text-electric-600" />
+                          <span className="truncate font-medium">{pendingAttachment.name}</span>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            ({pendingAttachment.sizeLabel})
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingAttachment(null);
+                            if (fileInputRef.current) fileInputRef.current.value = '';
+                          }}
+                          className="rounded p-0.5 text-slate-500 hover:text-red-600"
+                          aria-label="Remove attachment"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+                    <form onSubmit={handleSendMessage} className="flex items-center gap-2">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,application/pdf,image/png,image/jpeg,image/webp,text/plain"
+                        onChange={(e) => handleAttachFile(e.target.files?.[0])}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        title="Attach PDF, image, or text notes (max 2.5MB)"
+                        aria-label="Attach document or image"
+                        className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white p-2.5 text-slate-600 hover:border-electric-600 hover:text-electric-600 transition-colors"
+                      >
+                        <Paperclip className="h-4 w-4" />
+                      </button>
+                      <input
+                        type="text"
+                        value={messageText}
+                        onChange={(e) => setMessageText(e.target.value)}
+                        placeholder={
+                          pendingAttachment
+                            ? 'Add an optional caption for this file...'
+                            : `Message ${selectedGroup.name}...`
+                        }
+                        aria-label="Write group message"
+                        className="flex-1 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-navy-900 placeholder:text-slate-400 focus:border-electric-600 focus:outline-none focus:ring-2 focus:ring-electric-600/20"
+                      />
+                      <button
+                        type="submit"
+                        disabled={sending || (!messageText.trim() && !pendingAttachment)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-electric-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>{sending ? 'Sending...' : 'Send'}</span>
+                      </button>
+                    </form>
+                  </div>
                 )}
               </div>
             </>

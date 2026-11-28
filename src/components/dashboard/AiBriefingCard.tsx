@@ -112,18 +112,23 @@ export function AiBriefingCard({ onOpenAssistant }: AiBriefingCardProps) {
               })}
             </ul>
 
-            <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-[11px] text-slate-500">
-              <span className="tabular-nums">Updated {briefing.generatedAt} · Gemini AI</span>
-              {onOpenAssistant && (
-                <button
-                  type="button"
-                  onClick={onOpenAssistant}
-                  className="inline-flex items-center gap-1 font-semibold text-iris-600 hover:text-navy-900 transition-colors whitespace-nowrap"
-                >
-                  <span>Open Assistant</span>
-                  <ArrowUpRight className="h-3.5 w-3.5" />
-                </button>
-              )}
+            <div className="border-t border-slate-100 pt-3">
+              <div className="flex items-center justify-between text-[11px] text-slate-500">
+                <span className="tabular-nums">Updated {briefing.generatedAt} · Gemini AI</span>
+                {onOpenAssistant && (
+                  <button
+                    type="button"
+                    onClick={onOpenAssistant}
+                    className="inline-flex items-center gap-1 font-semibold text-iris-600 hover:text-navy-900 transition-colors whitespace-nowrap"
+                  >
+                    <span>Open Assistant</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                AI-generated recommendations grounded in your live portal records.
+              </p>
             </div>
           </div>
         )}
