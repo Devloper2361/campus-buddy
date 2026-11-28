@@ -24,7 +24,8 @@ export interface NavItemConfig {
     | 'Megaphone'
     | 'Building2'
     | 'ShieldAlert'
-    | 'LineChart';
+    | 'LineChart'
+    | 'MapPin';
 }
 
 export const ROLE_NAVIGATION: Record<UserRole, NavItemConfig[]> = {
@@ -84,6 +85,13 @@ export const ROLE_NAVIGATION: Record<UserRole, NavItemConfig[]> = {
       section: 'Campus Life',
       description: 'Report and recover misplaced campus items and ID cards',
       iconName: 'SearchCheck',
+    },
+    {
+      id: 'campus-map',
+      label: 'Campus Map',
+      section: 'Campus Life',
+      description: 'Interactive ITER campus map, walking navigation, and classroom finder',
+      iconName: 'MapPin',
     },
     {
       id: 'noticeboard',

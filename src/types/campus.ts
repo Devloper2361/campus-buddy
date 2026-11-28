@@ -12,7 +12,7 @@ export interface InstitutionConfig {
 
 export interface AuthUser {
   id: string;
-  identifier: string; // Registration Number, Faculty ID, or Admin ID
+  identifier: string;
   role: UserRole;
   fullName: string;
   email: string;
@@ -46,6 +46,31 @@ export interface SubjectAttendance {
   percentage: number;
   facultyName: string;
   status: 'Safe' | 'Borderline' | 'Shortage';
+  lastUpdated?: string;
+}
+
+export interface AttendanceTrendPoint {
+  week: string;
+  overall: number;
+  dbms: number;
+  algorithms: number;
+}
+
+export interface AttendanceHistoryEntry {
+  id: string;
+  date: string;
+  courseCode: string;
+  courseName: string;
+  status: 'Present' | 'Absent';
+  markedBy: string;
+  sessionType: 'Lecture' | 'Lab';
+}
+
+export interface ClassRosterStudent {
+  identifier: string;
+  fullName: string;
+  section: string;
+  overallAttendance: number;
 }
 
 export interface AssignmentItem {
@@ -65,6 +90,7 @@ export interface AssignmentItem {
 export interface CampusEvent {
   id: string;
   title: string;
+  description: string;
   organizer: string;
   date: string;
   time: string;
@@ -73,7 +99,40 @@ export interface CampusEvent {
   registeredCount: number;
   capacity: number;
   isRegistered?: boolean;
+  imageKey?: 'symposium' | 'hackathon' | 'robotics' | 'campus';
   featuredImage?: boolean;
+  highlights?: string[];
+}
+
+export interface GroupMember {
+  id: string;
+  identifier: string;
+  fullName: string;
+  role: UserRole;
+  department: string;
+}
+
+export interface GroupChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderRole: UserRole;
+  text: string;
+  timestamp: string;
+  createdAtIso: string;
+}
+
+export interface CampusGroup {
+  id: string;
+  name: string;
+  description: string;
+  isOfficial: boolean;
+  category: 'Official Class' | 'Department' | 'Discussion' | 'Hostel' | 'Hackathon' | 'Direct';
+  createdBy: string;
+  members: GroupMember[];
+  messages: GroupChatMessage[];
+  unreadCount: number;
+  isMember: boolean;
 }
 
 export interface GroupMessageSummary {
@@ -99,28 +158,64 @@ export interface AnnouncementItem {
   priority: 'Urgent' | 'Standard';
 }
 
+export type MarketplaceCategory =
+  | 'Textbooks'
+  | 'Electronics'
+  | 'Lab Equipment'
+  | 'Stationery'
+  | 'Hostel Essentials'
+  | 'Furniture'
+  | 'Other';
+
 export interface MarketplaceItem {
   id: string;
   title: string;
-  category: 'Textbooks' | 'Electronics' | 'Lab Gear' | 'Hostel Essentials';
+  description: string;
+  category: MarketplaceCategory;
   priceInr: number;
   condition: 'Like New' | 'Good' | 'Used';
+  sellerId: string;
   sellerName: string;
   sellerDept: string;
+  sellerContact: string;
   listedAt: string;
+  createdAtMs: number;
   status: 'Active' | 'Pending Review' | 'Flagged';
+  imageUrl?: string;
   featuredImage?: boolean;
 }
+
+export type LostFoundCategory =
+  | 'Electronics'
+  | 'ID Card & Documents'
+  | 'Bags & Accessories'
+  | 'Books & Stationery'
+  | 'Keys & Bottles'
+  | 'Other';
 
 export interface LostFoundItem {
   id: string;
   type: 'Lost' | 'Found';
   itemName: string;
+  description: string;
+  category: LostFoundCategory;
   location: string;
+  incidentDate: string;
   reportedBy: string;
+  contactDetails: string;
   reportedAt: string;
   status: 'Open' | 'Claimed' | 'Resolved';
   referenceCode: string;
+  imageUrl?: string;
+}
+
+export interface LostFoundAiMatch {
+  lostItemId: string;
+  foundItemId: string;
+  lostItemName: string;
+  foundItemName: string;
+  confidence: 'High' | 'Medium' | 'Low';
+  explanation: string;
 }
 
 export interface NotificationItem {
@@ -199,6 +294,8 @@ export interface StudentDashboardPayload {
   };
   timetable: TimetableSlot[];
   attendance: SubjectAttendance[];
+  attendanceTrend: AttendanceTrendPoint[];
+  attendanceHistory: AttendanceHistoryEntry[];
   assignments: AssignmentItem[];
   events: CampusEvent[];
   groups: GroupMessageSummary[];
@@ -221,6 +318,7 @@ export interface FacultyDashboardPayload {
     averageAttendance: number;
   };
   assignedClasses: FacultyClassSummary[];
+  classRoster: ClassRosterStudent[];
   teachingSchedule: TimetableSlot[];
   assignments: AssignmentItem[];
   performance: StudentPerformanceMetric[];
@@ -275,4 +373,31 @@ export interface ChatMessage {
   sender: 'user' | 'assistant';
   text: string;
   timestamp: string;
+  modeLabel?: string;
+}
+
+export interface PdfStudyResponse {
+  fileName: string;
+  summary: string;
+  keyTopics: string[];
+  revisionNotes: Array<{
+    heading: string;
+    points: string[];
+  }>;
+  examTips: string[];
+  model: string;
+}
+
+export interface QuizQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export interface QuizGenerateResponse {
+  title: string;
+  questions: QuizQuestion[];
+  model: string;
 }

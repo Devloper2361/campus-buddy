@@ -8,15 +8,24 @@ import { AuthPage } from './pages/AuthPage';
 import { AppShell } from './components/layout/AppShell';
 import { DashboardSkeleton } from './components/ui/Primitives';
 import { StudentDashboard } from './pages/student/StudentDashboard';
+import { AttendancePage } from './pages/student/AttendancePage';
+import { MarketplacePage } from './pages/student/MarketplacePage';
+import { EventsPage } from './pages/student/EventsPage';
+import { LostFoundPage } from './pages/student/LostFoundPage';
+import { CampusMapPage, type MapNavigationTarget } from './pages/student/CampusMapPage';
 import { FacultyDashboard } from './pages/faculty/FacultyDashboard';
+import { FacultyAttendancePage } from './pages/faculty/FacultyAttendancePage';
 import { AdminDashboard } from './pages/admin/AdminDashboard';
 import { AIAssistantPage } from './pages/shared/AIAssistantPage';
+import { GroupsPage } from './pages/shared/GroupsPage';
 import { ProfileSettingsPage } from './pages/shared/ProfileSettingsPage';
 import { ModuleWorkspacePage } from './pages/shared/ModuleWorkspacePage';
 
 function CampusWorkspace() {
   const { user, loading: authLoading } = useAuth();
   const [activeRoute, setActiveRoute] = useState<string>('dashboard');
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [mapTarget, setMapTarget] = useState<MapNavigationTarget | null>(null);
   const [dashboardData, setDashboardData] = useState<RoleDashboardPayload | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
@@ -45,6 +54,8 @@ function CampusWorkspace() {
   useEffect(() => {
     if (!user) {
       setActiveRoute('dashboard');
+      setActiveGroupId(null);
+      setMapTarget(null);
       setDashboardData(null);
       return;
     }
@@ -60,7 +71,30 @@ function CampusWorkspace() {
         setActiveRoute('dashboard');
         return;
       }
+      if (routeId !== 'groups' && routeId !== 'official-groups' && routeId !== 'groups-management') {
+        setActiveGroupId(null);
+      }
       setActiveRoute(routeId);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [user]
+  );
+
+  const handleOpenSellerChat = useCallback(
+    (groupId: string) => {
+      if (!user || user.role !== 'student') return;
+      setActiveGroupId(groupId);
+      setActiveRoute('groups');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [user]
+  );
+
+  const handleNavigateToVenue = useCallback(
+    (locationId: string, eventTitle: string) => {
+      if (!user || user.role !== 'student') return;
+      setMapTarget({ locationId, eventTitle, nonce: Date.now() });
+      setActiveRoute('campus-map');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [user]
@@ -153,7 +187,78 @@ function CampusWorkspace() {
       );
     }
 
-    // Role-Authorized Module Pages
+    // Dedicated Phase 2 Purpose-Built Modules
+    if (dashboardData.role === 'student') {
+      if (activeRoute === 'attendance') {
+        return <AttendancePage data={dashboardData} />;
+      }
+      if (activeRoute === 'groups') {
+        return (
+          <GroupsPage
+            user={user}
+            initialGroupId={activeGroupId}
+            onSyncOverview={loadOverview}
+          />
+        );
+      }
+      if (activeRoute === 'marketplace') {
+        return (
+          <MarketplacePage
+            user={user}
+            onOpenSellerChat={handleOpenSellerChat}
+            onSyncOverview={loadOverview}
+          />
+        );
+      }
+      if (activeRoute === 'events') {
+        return (
+          <EventsPage
+            data={dashboardData}
+            onRefresh={loadOverview}
+            onNavigateToVenue={handleNavigateToVenue}
+          />
+        );
+      }
+      if (activeRoute === 'lost-found') {
+        return <LostFoundPage user={user} onSyncOverview={loadOverview} />;
+      }
+      if (activeRoute === 'campus-map') {
+        return (
+          <CampusMapPage
+            data={dashboardData}
+            initialTarget={mapTarget}
+            onClearInitialTarget={() => setMapTarget(null)}
+          />
+        );
+      }
+    }
+
+    if (dashboardData.role === 'faculty') {
+      if (activeRoute === 'attendance-management') {
+        return <FacultyAttendancePage data={dashboardData} onRefresh={loadOverview} />;
+      }
+      if (activeRoute === 'official-groups') {
+        return (
+          <GroupsPage
+            user={user}
+            initialGroupId={activeGroupId}
+            onSyncOverview={loadOverview}
+          />
+        );
+      }
+    }
+
+    if (dashboardData.role === 'admin' && activeRoute === 'groups-management') {
+      return (
+        <GroupsPage
+          user={user}
+          initialGroupId={activeGroupId}
+          onSyncOverview={loadOverview}
+        />
+      );
+    }
+
+    // Secondary Role-Authorized Module Pages
     return (
       <ModuleWorkspacePage
         routeId={activeRoute}

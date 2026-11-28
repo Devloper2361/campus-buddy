@@ -11,6 +11,7 @@ import {
   GraduationCap,
   LayoutDashboard,
   LineChart,
+  MapPin,
   Megaphone,
   SearchCheck,
   Settings,
@@ -43,6 +44,7 @@ export function NavIcon({ name, className = 'h-4 w-4' }: { name: NavItemConfig['
     Building2,
     ShieldAlert,
     LineChart,
+    MapPin,
   };
   const IconComp = icons[name] ?? LayoutDashboard;
   return <IconComp className={className} aria-hidden="true" />;

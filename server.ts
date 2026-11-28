@@ -8,26 +8,43 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type {
   AdminDashboardPayload,
   AnnouncementItem,
-  AssignmentItem,
   AuthUser,
   BriefingResponse,
   CampusEvent,
-  DepartmentRecord,
+  CampusGroup,
   DirectoryUserRecord,
-  FacultyClassSummary,
   FacultyDashboardPayload,
+  GroupChatMessage,
   GroupMessageSummary,
-  InstitutionConfig,
+  LostFoundAiMatch,
+  LostFoundCategory,
   LostFoundItem,
+  MarketplaceCategory,
   MarketplaceItem,
   NotificationItem,
-  PlatformActivityPoint,
+  PdfStudyResponse,
+  QuizGenerateResponse,
   StudentDashboardPayload,
-  StudentPerformanceMetric,
-  SubjectAttendance,
-  TimetableSlot,
   UserRole,
 } from './src/types/campus.ts';
+import {
+  getAttendanceStatus,
+  getClassesNeededForTarget,
+  getExactAttendancePercent,
+  getMaxMissableClasses,
+} from './src/utils/attendanceMath.ts';
+import {
+  CLASS_ROSTER,
+  DEFAULT_TIMETABLE,
+  DEPARTMENTS_DATA,
+  FACULTY_PERFORMANCE,
+  FACULTY_SCHEDULE,
+  INITIAL_DIRECTORY,
+  INSTITUTION,
+  PLATFORM_ACTIVITY,
+  loadCampusState,
+  saveCampusState,
+} from './server/campusStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,19 +75,6 @@ function verifyPassword(password: string, salt: string, expectedHash: string): b
   return crypto.timingSafeEqual(candidate, expected);
 }
 
-// ---------------------------------------------------------------------------
-// Seeded Institution & Demo Dataset (ITER, SOA University, Bhubaneswar)
-// ---------------------------------------------------------------------------
-const INSTITUTION: InstitutionConfig = {
-  id: 'iter-soa-bbsr',
-  name: 'Institute of Technical Education and Research (ITER)',
-  shortName: 'ITER, SOA University',
-  university: "Siksha 'O' Anusandhan (Deemed to be University)",
-  city: 'Bhubaneswar, Odisha',
-  academicTerm: 'Odd Semester 2026–27',
-  domain: 'iter.soa.ac.in',
-};
-
 const VALID_DEPARTMENTS = new Set([
   'Computer Science & Engineering',
   'Computer Science & Information Technology',
@@ -81,9 +85,30 @@ const VALID_DEPARTMENTS = new Set([
 ]);
 
 const VALID_SECTIONS = new Set(['A', 'B', 'C', 'D', 'E', 'F']);
+const VALID_MARKETPLACE_CATEGORIES = new Set<MarketplaceCategory>([
+  'Textbooks',
+  'Electronics',
+  'Lab Equipment',
+  'Stationery',
+  'Hostel Essentials',
+  'Furniture',
+  'Other',
+]);
+const VALID_LOST_FOUND_CATEGORIES = new Set<LostFoundCategory>([
+  'Electronics',
+  'ID Card & Documents',
+  'Bags & Accessories',
+  'Books & Stationery',
+  'Keys & Bottles',
+  'Other',
+]);
 
+// ---------------------------------------------------------------------------
+// Demo Auth Store (Preserved from Phase 1)
+// ---------------------------------------------------------------------------
 const accountsByIdentifier = new Map<string, StoredAccount>();
-const accountsByEmail = new Map<string, string>(); // lowercase email -> identifier
+const accountsByEmail = new Map<string, string>();
+const directoryRecords: DirectoryUserRecord[] = [...INITIAL_DIRECTORY];
 
 function seedDemoAccount(user: AuthUser, plainPassword: string): void {
   const normalizedId = user.identifier.trim().toUpperCase();
@@ -96,7 +121,6 @@ function seedDemoAccount(user: AuthUser, plainPassword: string): void {
   accountsByEmail.set(user.email.trim().toLowerCase(), normalizedId);
 }
 
-// Preconfigured Demo Mode Accounts (explicitly labelled DEMO MODE in UI)
 seedDemoAccount(
   {
     id: 'usr-stu-2301011201',
@@ -143,682 +167,11 @@ seedDemoAccount(
   'Admin@123'
 );
 
-// Additional directory records for Admin/Faculty realistic institution view
-const directoryRecords: DirectoryUserRecord[] = [
-  {
-    id: 'usr-stu-2301011201',
-    identifier: '2301011201',
-    fullName: 'Aarav Patnaik',
-    role: 'student',
-    department: 'Computer Science & Engineering',
-    semester: 5,
-    section: 'B',
-    email: 'aarav.patnaik@iter.soa.ac.in',
-    status: 'Active',
-  },
-  {
-    id: 'usr-stu-2301011214',
-    identifier: '2301011214',
-    fullName: 'Ananya Mishra',
-    role: 'student',
-    department: 'Computer Science & Engineering',
-    semester: 5,
-    section: 'B',
-    email: 'ananya.mishra@iter.soa.ac.in',
-    status: 'Active',
-  },
-  {
-    id: 'usr-stu-2301020418',
-    identifier: '2301020418',
-    fullName: 'Rohan Sahoo',
-    role: 'student',
-    department: 'Electronics & Communication Engineering',
-    semester: 5,
-    section: 'A',
-    email: 'rohan.sahoo@iter.soa.ac.in',
-    status: 'Active',
-  },
-  {
-    id: 'usr-stu-2201010892',
-    identifier: '2201010892',
-    fullName: 'Sneha Dash',
-    role: 'student',
-    department: 'Computer Science & Information Technology',
-    semester: 7,
-    section: 'C',
-    email: 'sneha.dash@iter.soa.ac.in',
-    status: 'Active',
-  },
-  {
-    id: 'usr-stu-2401030119',
-    identifier: '2401030119',
-    fullName: 'Debashis Nayak',
-    role: 'student',
-    department: 'Mechanical Engineering',
-    semester: 3,
-    section: 'A',
-    email: 'debashis.nayak@iter.soa.ac.in',
-    status: 'Active',
-  },
-  {
-    id: 'usr-fac-001',
-    identifier: 'FAC001',
-    role: 'faculty',
-    fullName: 'Dr. Meera Mohanty',
-    department: 'Computer Science & Engineering',
-    designation: 'Associate Professor',
-    email: 'meera.mohanty@iter.soa.ac.in',
-    status: 'Active',
-  },
-  {
-    id: 'usr-fac-014',
-    identifier: 'FAC014',
-    role: 'faculty',
-    fullName: 'Prof. Subrat Kumar Jena',
-    department: 'Computer Science & Engineering',
-    designation: 'Professor & Course Coordinator',
-    email: 'subrat.jena@iter.soa.ac.in',
-    status: 'Active',
-  },
-  {
-    id: 'usr-fac-027',
-    identifier: 'FAC027',
-    role: 'faculty',
-    fullName: 'Dr. Lopamudra Panda',
-    department: 'Electronics & Communication Engineering',
-    designation: 'Assistant Professor',
-    email: 'lopamudra.panda@iter.soa.ac.in',
-    status: 'Active',
-  },
-  {
-    id: 'usr-adm-001',
-    identifier: 'ADMIN001',
-    role: 'admin',
-    fullName: 'Prof. Rajesh Subudhi',
-    department: 'Academic Administration',
-    designation: 'Dean of Academic Affairs',
-    email: 'rajesh.subudhi@iter.soa.ac.in',
-    status: 'Active',
-  },
-];
-
-// Mutable Demo Campus State (shared across sessions in server memory)
-const studentTimetable: TimetableSlot[] = [
-  {
-    id: 'tt-1',
-    day: 'Today',
-    startTime: '08:30',
-    endTime: '09:30',
-    courseCode: 'CSE 3101',
-    courseName: 'Design & Analysis of Algorithms',
-    facultyName: 'Dr. Meera Mohanty',
-    room: 'Block C · Room 304',
-    type: 'Lecture',
-    section: 'CSE-5B',
-    status: 'Completed',
-  },
-  {
-    id: 'tt-2',
-    day: 'Today',
-    startTime: '09:45',
-    endTime: '10:45',
-    courseCode: 'CSE 3104',
-    courseName: 'Operating Systems & Concurrency',
-    facultyName: 'Prof. Subrat Kumar Jena',
-    room: 'Block C · Room 308',
-    type: 'Lecture',
-    section: 'CSE-5B',
-    status: 'Completed',
-  },
-  {
-    id: 'tt-3',
-    day: 'Today',
-    startTime: '11:15',
-    endTime: '12:15',
-    courseCode: 'CSE 3108',
-    courseName: 'Database Management Systems',
-    facultyName: 'Dr. Sangram Keshari Swain',
-    room: 'Block E · Room 202',
-    type: 'Lecture',
-    section: 'CSE-5B',
-    status: 'In Progress',
-  },
-  {
-    id: 'tt-4',
-    day: 'Today',
-    startTime: '14:00',
-    endTime: '16:00',
-    courseCode: 'CSE 3191',
-    courseName: 'Algorithms & Systems Lab',
-    facultyName: 'Dr. Meera Mohanty',
-    room: 'Bansuri Guru Block · Lab 4',
-    type: 'Lab',
-    section: 'CSE-5B',
-    status: 'Upcoming',
-  },
-  {
-    id: 'tt-5',
-    day: 'Today',
-    startTime: '16:15',
-    endTime: '17:15',
-    courseCode: 'HSS 3002',
-    courseName: 'Engineering Economics & Ethics',
-    facultyName: 'Dr. Priyadarshini Tripathy',
-    room: 'Block A · Room 109',
-    type: 'Tutorial',
-    section: 'CSE-5B',
-    status: 'Upcoming',
-  },
-];
-
-const studentAttendance: SubjectAttendance[] = [
-  {
-    courseCode: 'CSE 3101',
-    courseName: 'Design & Analysis of Algorithms',
-    attended: 29,
-    total: 32,
-    percentage: 90.6,
-    facultyName: 'Dr. Meera Mohanty',
-    status: 'Safe',
-  },
-  {
-    courseCode: 'CSE 3104',
-    courseName: 'Operating Systems & Concurrency',
-    attended: 24,
-    total: 30,
-    percentage: 80.0,
-    facultyName: 'Prof. Subrat Kumar Jena',
-    status: 'Safe',
-  },
-  {
-    courseCode: 'CSE 3108',
-    courseName: 'Database Management Systems',
-    attended: 21,
-    total: 29,
-    percentage: 72.4,
-    facultyName: 'Dr. Sangram Keshari Swain',
-    status: 'Shortage',
-  },
-  {
-    courseCode: 'CSE 3191',
-    courseName: 'Algorithms & Systems Lab',
-    attended: 14,
-    total: 15,
-    percentage: 93.3,
-    facultyName: 'Dr. Meera Mohanty',
-    status: 'Safe',
-  },
-  {
-    courseCode: 'CSE 3112',
-    courseName: 'Computer Networks',
-    attended: 22,
-    total: 28,
-    percentage: 78.6,
-    facultyName: 'Prof. Bibhuti Bhusan Dash',
-    status: 'Borderline',
-  },
-  {
-    courseCode: 'HSS 3002',
-    courseName: 'Engineering Economics & Ethics',
-    attended: 18,
-    total: 21,
-    percentage: 85.7,
-    facultyName: 'Dr. Priyadarshini Tripathy',
-    status: 'Safe',
-  },
-];
-
-const assignmentsList: AssignmentItem[] = [
-  {
-    id: 'asg-1',
-    courseCode: 'CSE 3101',
-    courseName: 'Design & Analysis of Algorithms',
-    title: 'Dynamic Programming & Graph Shortest Paths Problem Set',
-    dueDate: '2026-11-30',
-    dueLabel: 'Due in 3 days',
-    status: 'Pending',
-    weightage: '10% Internal',
-    section: 'CSE-5B',
-    submissionsCount: 44,
-    totalStudents: 64,
-  },
-  {
-    id: 'asg-2',
-    courseCode: 'CSE 3108',
-    courseName: 'Database Management Systems',
-    title: 'B+ Tree Indexing & Normalization ER Case Study',
-    dueDate: '2026-12-02',
-    dueLabel: 'Due in 5 days',
-    status: 'Pending',
-    weightage: '15% Lab Eval',
-    section: 'CSE-5B',
-    submissionsCount: 38,
-    totalStudents: 64,
-  },
-  {
-    id: 'asg-3',
-    courseCode: 'CSE 3104',
-    courseName: 'Operating Systems & Concurrency',
-    title: 'POSIX Threads Producer-Consumer Synchronization Report',
-    dueDate: '2026-12-05',
-    dueLabel: 'Due next week',
-    status: 'Pending',
-    weightage: '10% Internal',
-    section: 'CSE-5A',
-    submissionsCount: 51,
-    totalStudents: 62,
-  },
-  {
-    id: 'asg-4',
-    courseCode: 'CSE 3191',
-    courseName: 'Algorithms & Systems Lab',
-    title: 'Lab Record 06: Dijkstra & Kruskal Benchmarking',
-    dueDate: '2026-11-24',
-    dueLabel: 'Submitted',
-    status: 'Submitted',
-    weightage: '5% Weekly Lab',
-    section: 'CSE-5B',
-    submissionsCount: 62,
-    totalStudents: 64,
-  },
-];
-
-const campusEvents: CampusEvent[] = [
-  {
-    id: 'evt-1',
-    title: 'SOA TechSymposium 2026: Applied AI & Systems Engineering',
-    organizer: 'IEEE Student Branch · ITER',
-    date: 'Dec 04, 2026',
-    time: '09:30 AM – 04:30 PM',
-    venue: 'Bansuri Guru Auditorium',
-    category: 'Technical',
-    registeredCount: 342,
-    capacity: 450,
-    featuredImage: true,
-  },
-  {
-    id: 'evt-2',
-    title: 'Pre-Placement Coding Readiness & Mock System Design',
-    organizer: 'Training & Placement Cell',
-    date: 'Dec 07, 2026',
-    time: '02:00 PM – 05:00 PM',
-    venue: 'Block E Seminar Hall 1',
-    category: 'Placement',
-    registeredCount: 186,
-    capacity: 220,
-  },
-  {
-    id: 'evt-3',
-    title: 'Embedded Robotics & Autonomous Rover Workshop',
-    organizer: 'ITER Robotics Society',
-    date: 'Dec 10, 2026',
-    time: '10:00 AM – 03:30 PM',
-    venue: 'Central Innovation Lab',
-    category: 'Workshop',
-    registeredCount: 74,
-    capacity: 90,
-  },
-  {
-    id: 'evt-4',
-    title: 'Inter-Department Winter Cricket & Athletics Meet',
-    organizer: 'SOA Sports Council',
-    date: 'Dec 14, 2026',
-    time: '07:00 AM – 05:00 PM',
-    venue: 'ITER Main Stadium Ground',
-    category: 'Sports',
-    registeredCount: 210,
-    capacity: 300,
-  },
-];
-
-// Track registered event IDs per student userId
-const studentRegisteredEvents = new Map<string, Set<string>>([
-  ['usr-stu-2301011201', new Set(['evt-1', 'evt-2'])],
-]);
-
-const campusGroups: GroupMessageSummary[] = [
-  {
-    id: 'grp-1',
-    groupName: 'CSE 5th Sem · Section B (Official)',
-    groupType: 'Official Class',
-    lastSender: 'Dr. Meera Mohanty',
-    lastMessage: 'Please carry your lab evaluation sheets for today’s 2:00 PM Algorithms Lab.',
-    timestamp: '18m ago',
-    unreadCount: 2,
-    memberCount: 65,
-  },
-  {
-    id: 'grp-2',
-    groupName: 'ITER Codex & Competitive Programming',
-    groupType: 'Club',
-    lastSender: 'Ananya Mishra',
-    lastMessage: 'Editorial for Saturday’s Div-2 practice round is pinned in resources.',
-    timestamp: '1h ago',
-    unreadCount: 4,
-    memberCount: 318,
-  },
-  {
-    id: 'grp-3',
-    groupName: 'DBMS Mini-Project Team 09',
-    groupType: 'Project',
-    lastSender: 'Rohan Sahoo',
-    lastMessage: 'Updated the ER diagram and schema scripts before Monday’s review.',
-    timestamp: '3h ago',
-    unreadCount: 1,
-    memberCount: 5,
-  },
-  {
-    id: 'grp-4',
-    groupName: 'CSE Department Academic Notices',
-    groupType: 'Department',
-    lastSender: 'Prof. Subrat Kumar Jena',
-    lastMessage: 'End-semester practical exam timetable draft uploaded for verification.',
-    timestamp: 'Yesterday',
-    unreadCount: 0,
-    memberCount: 840,
-  },
-];
-
-const announcements: AnnouncementItem[] = [
-  {
-    id: 'ann-1',
-    title: 'End-Semester Practical Examination Schedule (Odd Sem 2026–27)',
-    body: 'Departmental lab examinations for 3rd, 5th, and 7th semester B.Tech students commence December 16, 2026. Attendance clearance (minimum 75%) will be frozen on December 11.',
-    authorName: 'Prof. Rajesh Subudhi',
-    authorRole: 'Admin',
-    audience: 'All B.Tech Departments',
-    category: 'Examination',
-    postedAt: 'Today · 09:10 AM',
-    priority: 'Urgent',
-  },
-  {
-    id: 'ann-2',
-    title: 'CSE 3101 Algorithms Quiz-2 Syllabus & Seating Plan',
-    body: 'Quiz-2 covers Greedy Algorithms, Dynamic Programming, and Graph Traversals. Section B students report to Block C Room 304 by 08:25 AM on Wednesday.',
-    authorName: 'Dr. Meera Mohanty',
-    authorRole: 'Faculty',
-    audience: 'CSE 5th Sem · Sec A & B',
-    category: 'Academic',
-    postedAt: 'Today · 08:05 AM',
-    priority: 'Standard',
-  },
-  {
-    id: 'ann-3',
-    title: 'Campus Library Extended Reading Hours During Exam Preparation',
-    body: 'Central Library reading halls will remain open until 11:30 PM daily from December 1 through December 22. Carry your ITER Smart ID for evening entry.',
-    authorName: 'Prof. Rajesh Subudhi',
-    authorRole: 'Admin',
-    audience: 'All Students & Faculty',
-    category: 'Campus',
-    postedAt: 'Yesterday · 04:40 PM',
-    priority: 'Standard',
-  },
-  {
-    id: 'ann-4',
-    title: 'Summer Research & Industry Internship Portal Opening',
-    body: 'Pre-final year students interested in SOA Research Labs and partner software internships can submit CVs through the Placement Cell starting December 8.',
-    authorName: 'Training & Placement Cell',
-    authorRole: 'Admin',
-    audience: '5th & 7th Semester',
-    category: 'Placement',
-    postedAt: '2 days ago',
-    priority: 'Standard',
-  },
-];
-
-const marketplaceItems: MarketplaceItem[] = [
-  {
-    id: 'mkt-1',
-    title: 'CLRS Introduction to Algorithms (4th Ed.) + Casio fx-991CW',
-    category: 'Textbooks',
-    priceInr: 1450,
-    condition: 'Like New',
-    sellerName: 'Sneha Dash',
-    sellerDept: 'CSIT · Sem 7',
-    listedAt: '2h ago',
-    status: 'Active',
-    featuredImage: true,
-  },
-  {
-    id: 'mkt-2',
-    title: 'Arduino Uno R4 WiFi Starter Kit with Breadboard & Sensors',
-    category: 'Electronics',
-    priceInr: 1200,
-    condition: 'Good',
-    sellerName: 'Rohan Sahoo',
-    sellerDept: 'ECE · Sem 5',
-    listedAt: '5h ago',
-    status: 'Active',
-  },
-  {
-    id: 'mkt-3',
-    title: 'Engineering Drawing Drafter + Container Tube (Omega)',
-    category: 'Lab Gear',
-    priceInr: 380,
-    condition: 'Like New',
-    sellerName: 'Debashis Nayak',
-    sellerDept: 'ME · Sem 3',
-    listedAt: '1d ago',
-    status: 'Pending Review',
-  },
-  {
-    id: 'mkt-4',
-    title: 'Operating System Concepts (Silberschatz) Annotated Copy',
-    category: 'Textbooks',
-    priceInr: 420,
-    condition: 'Good',
-    sellerName: 'Ananya Mishra',
-    sellerDept: 'CSE · Sem 5',
-    listedAt: '2d ago',
-    status: 'Active',
-  },
-];
-
-const lostFoundItems: LostFoundItem[] = [
-  {
-    id: 'lf-1',
-    type: 'Found',
-    itemName: 'ITER Student ID Card (Lanyard · Blue)',
-    location: 'Block C Ground Floor Cafeteria',
-    reportedBy: 'Campus Security Desk',
-    reportedAt: 'Today · 10:15 AM',
-    status: 'Open',
-    referenceCode: 'LF-2026-104',
-  },
-  {
-    id: 'lf-2',
-    type: 'Lost',
-    itemName: 'Silver USB-C Hub & 64GB SanDisk Drive',
-    location: 'Bansuri Guru Block · Lab 4',
-    reportedBy: 'Aarav Patnaik (2301011201)',
-    reportedAt: 'Yesterday · 04:20 PM',
-    status: 'Open',
-    referenceCode: 'LF-2026-103',
-  },
-  {
-    id: 'lf-3',
-    type: 'Found',
-    itemName: 'Black Insulated Water Bottle (Milton)',
-    location: 'Central Library 2nd Floor Reading Bay',
-    reportedBy: 'Library Front Desk',
-    reportedAt: '2 days ago',
-    status: 'Claimed',
-    referenceCode: 'LF-2026-099',
-  },
-];
-
-const facultyClasses: FacultyClassSummary[] = [
-  {
-    id: 'cls-1',
-    courseCode: 'CSE 3101',
-    courseName: 'Design & Analysis of Algorithms',
-    section: 'CSE-5B',
-    semester: 5,
-    enrolledCount: 64,
-    averageAttendance: 86.4,
-    averageScore: 79.2,
-    room: 'Block C · Room 304',
-    nextSession: 'Today · 08:30 AM',
-    attendanceMarkedToday: true,
-  },
-  {
-    id: 'cls-2',
-    courseCode: 'CSE 3101',
-    courseName: 'Design & Analysis of Algorithms',
-    section: 'CSE-5A',
-    semester: 5,
-    enrolledCount: 62,
-    averageAttendance: 82.1,
-    averageScore: 76.8,
-    room: 'Block C · Room 302',
-    nextSession: 'Today · 11:15 AM',
-    attendanceMarkedToday: false,
-  },
-  {
-    id: 'cls-3',
-    courseCode: 'CSE 3191',
-    courseName: 'Algorithms & Systems Lab',
-    section: 'CSE-5B',
-    semester: 5,
-    enrolledCount: 64,
-    averageAttendance: 91.8,
-    averageScore: 84.5,
-    room: 'Bansuri Guru Block · Lab 4',
-    nextSession: 'Today · 02:00 PM',
-    attendanceMarkedToday: false,
-  },
-  {
-    id: 'cls-4',
-    courseCode: 'CSE 4105',
-    courseName: 'Advanced Algorithmic Paradigms',
-    section: 'CSE-7A',
-    semester: 7,
-    enrolledCount: 48,
-    averageAttendance: 78.5,
-    averageScore: 81.0,
-    room: 'Block E · Room 405',
-    nextSession: 'Tomorrow · 09:45 AM',
-    attendanceMarkedToday: false,
-  },
-];
-
-const facultySchedule: TimetableSlot[] = [
-  {
-    id: 'ftt-1',
-    day: 'Today',
-    startTime: '08:30',
-    endTime: '09:30',
-    courseCode: 'CSE 3101',
-    courseName: 'Design & Analysis of Algorithms',
-    facultyName: 'Dr. Meera Mohanty',
-    room: 'Block C · Room 304',
-    type: 'Lecture',
-    section: 'CSE-5B',
-    status: 'Completed',
-  },
-  {
-    id: 'ftt-2',
-    day: 'Today',
-    startTime: '11:15',
-    endTime: '12:15',
-    courseCode: 'CSE 3101',
-    courseName: 'Design & Analysis of Algorithms',
-    facultyName: 'Dr. Meera Mohanty',
-    room: 'Block C · Room 302',
-    type: 'Lecture',
-    section: 'CSE-5A',
-    status: 'In Progress',
-  },
-  {
-    id: 'ftt-3',
-    day: 'Today',
-    startTime: '14:00',
-    endTime: '16:00',
-    courseCode: 'CSE 3191',
-    courseName: 'Algorithms & Systems Lab',
-    facultyName: 'Dr. Meera Mohanty',
-    room: 'Bansuri Guru Block · Lab 4',
-    type: 'Lab',
-    section: 'CSE-5B',
-    status: 'Upcoming',
-  },
-];
-
-const facultyPerformance: StudentPerformanceMetric[] = [
-  { section: 'CSE-5B', courseCode: 'CSE 3101', avgMidSem: 79, avgAttendance: 86, atRiskCount: 5, topPerformers: 19 },
-  { section: 'CSE-5A', courseCode: 'CSE 3101', avgMidSem: 77, avgAttendance: 82, atRiskCount: 8, topPerformers: 15 },
-  { section: 'CSE-5B Lab', courseCode: 'CSE 3191', avgMidSem: 85, avgAttendance: 92, atRiskCount: 2, topPerformers: 26 },
-  { section: 'CSE-7A', courseCode: 'CSE 4105', avgMidSem: 81, avgAttendance: 79, atRiskCount: 6, topPerformers: 14 },
-];
-
-const departmentsData: DepartmentRecord[] = [
-  {
-    code: 'CSE',
-    name: 'Computer Science & Engineering',
-    hod: 'Prof. Ajit Kumar Nayak',
-    studentsCount: 1680,
-    facultyCount: 84,
-    activeGroups: 42,
-    avgAttendance: 84.2,
-  },
-  {
-    code: 'CSIT',
-    name: 'Computer Science & Information Technology',
-    hod: 'Prof. Debahuti Mishra',
-    studentsCount: 920,
-    facultyCount: 46,
-    activeGroups: 24,
-    avgAttendance: 82.8,
-  },
-  {
-    code: 'ECE',
-    name: 'Electronics & Communication Engineering',
-    hod: 'Prof. Bibhu Prasad Mohanty',
-    studentsCount: 640,
-    facultyCount: 38,
-    activeGroups: 19,
-    avgAttendance: 81.4,
-  },
-  {
-    code: 'EEE',
-    name: 'Electrical & Electronics Engineering',
-    hod: 'Prof. Renu Sharma',
-    studentsCount: 480,
-    facultyCount: 31,
-    activeGroups: 14,
-    avgAttendance: 79.9,
-  },
-  {
-    code: 'ME',
-    name: 'Mechanical Engineering',
-    hod: 'Prof. Dhirendra Nath Thatoi',
-    studentsCount: 420,
-    facultyCount: 29,
-    activeGroups: 12,
-    avgAttendance: 78.6,
-  },
-  {
-    code: 'CE',
-    name: 'Civil Engineering',
-    hod: 'Prof. Manas Ranjan Das',
-    studentsCount: 340,
-    facultyCount: 24,
-    activeGroups: 10,
-    avgAttendance: 80.5,
-  },
-];
-
-const platformActivity: PlatformActivityPoint[] = [
-  { day: 'Mon', activeStudents: 3120, attendanceLogs: 4820, groupMessages: 1640 },
-  { day: 'Tue', activeStudents: 3390, attendanceLogs: 5190, groupMessages: 1910 },
-  { day: 'Wed', activeStudents: 3480, attendanceLogs: 5340, groupMessages: 2150 },
-  { day: 'Thu', activeStudents: 3290, attendanceLogs: 4980, groupMessages: 1840 },
-  { day: 'Fri', activeStudents: 3560, attendanceLogs: 5410, groupMessages: 2290 },
-  { day: 'Sat', activeStudents: 1940, attendanceLogs: 2180, groupMessages: 1420 },
-];
+// Load persisted prototype campus state (groups, attendance, marketplace, events, lost & found)
+const campusState = loadCampusState();
 
 // ---------------------------------------------------------------------------
-// Session Store & Helpers
+// Session Store & Helpers (Preserved from Phase 1)
 // ---------------------------------------------------------------------------
 interface SessionEntry {
   token: string;
@@ -957,7 +310,33 @@ function requireRole(...allowedRoles: UserRole[]) {
 }
 
 // ---------------------------------------------------------------------------
-// Gemini AI Client (Server-Side Only)
+// Image & JSON Validation Helpers
+// ---------------------------------------------------------------------------
+function validateUploadedImageUrl(input: unknown): string | undefined {
+  if (typeof input !== 'string' || !input.trim()) return undefined;
+  const trimmed = input.trim();
+  if (trimmed.startsWith('/src/assets/images/')) {
+    return trimmed;
+  }
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    if (trimmed.length > 4_200_000) {
+      throw new Error('Uploaded image exceeds the 3MB limit.');
+    }
+    return trimmed;
+  }
+  throw new Error('Unsupported image format. Please upload a PNG, JPG, or WEBP image.');
+}
+
+function stripJsonFences(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/, '');
+}
+
+// ---------------------------------------------------------------------------
+// Gemini AI Client (Server-Side Only — gemini-4-hydrogen)
 // ---------------------------------------------------------------------------
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -974,31 +353,176 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+async function runWithRetry<T>(fn: () => Promise<T>): Promise<T> {
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+      }
+    }
+  }
+  throw lastErr;
+}
+
+async function generateWithModelFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: unknown;
+    config?: Record<string, unknown>;
+  }
+): Promise<{ text: string; model: string }> {
+  try {
+    const response = await runWithRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: params.contents as never,
+        config: {
+          ...params.config,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        } as never,
+      })
+    );
+    return { text: response.text ?? '', model: 'gemini-4-hydrogen' };
+  } catch (primaryErr) {
+    const errObj = primaryErr as { status?: number; message?: string } | null;
+    const rawMsg = typeof errObj?.message === 'string' ? errObj.message : '';
+    const status = typeof errObj?.status === 'number' ? errObj.status : 0;
+    const shouldFallback =
+      status === 429 ||
+      status === 503 ||
+      status === 404 ||
+      rawMsg.includes('429') ||
+      rawMsg.toLowerCase().includes('quota') ||
+      rawMsg.toLowerCase().includes('resource_exhausted');
+
+    if (!shouldFallback) {
+      throw primaryErr;
+    }
+
+    const fallbackConfig = { ...(params.config ?? {}) };
+    // Avoid nested schema quirks on flash-lite; rely on responseMimeType + explicit prompt schema + token cap
+    if (fallbackConfig.responseMimeType === 'application/json') {
+      delete fallbackConfig.responseSchema;
+      fallbackConfig.maxOutputTokens = 2400;
+    }
+
+    const fallbackResponse = await runWithRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents: params.contents as never,
+        config: fallbackConfig as never,
+      })
+    );
+    return { text: fallbackResponse.text ?? '', model: 'gemini-3.1-flash-lite' };
+  }
+}
+
+function formatGeminiError(err: unknown, fallbackMessage: string): { status: number; error: string } {
+  const errObj = err as { status?: number; message?: string } | null;
+  const rawMsg = typeof errObj?.message === 'string' ? errObj.message : '';
+  const status = typeof errObj?.status === 'number' ? errObj.status : 502;
+  if (status === 429 || rawMsg.includes('429') || rawMsg.toLowerCase().includes('quota')) {
+    return {
+      status: 429,
+      error: 'Gemini API rate limit reached. Please wait a moment and try again.',
+    };
+  }
+  if (status === 401 || status === 403 || rawMsg.toLowerCase().includes('api key')) {
+    return {
+      status: 502,
+      error: 'Gemini API authentication failed on the server. Verify GEMINI_API_KEY configuration.',
+    };
+  }
+  const safeSnippet = rawMsg
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, '[REDACTED]')
+    .slice(0, 180);
+  return {
+    status: 502,
+    error: safeSnippet ? `${fallbackMessage} (${safeSnippet})` : fallbackMessage,
+  };
+}
+
 // ---------------------------------------------------------------------------
-// Payload Builders (Strict Role Isolation)
+// Group & Summary Helpers
+// ---------------------------------------------------------------------------
+function formatGroupsForUser(user: AuthUser): CampusGroup[] {
+  const userReads = campusState.groupReadMap[user.id] ?? {};
+  return campusState.groups.map((grp) => {
+    const isMember =
+      grp.members.some((m) => m.id === user.id) ||
+      (user.role === 'admin' && grp.isOfficial) ||
+      (user.role === 'faculty' && grp.isOfficial);
+    const readCount = userReads[grp.id] ?? 0;
+    const unreadCount = isMember ? Math.max(0, grp.messages.length - readCount) : 0;
+    return {
+      ...grp,
+      isMember,
+      unreadCount,
+    };
+  });
+}
+
+function buildGroupSummariesForUser(user: AuthUser): GroupMessageSummary[] {
+  return formatGroupsForUser(user)
+    .filter((g) => g.isMember)
+    .map((g) => {
+      const lastMsg = g.messages[g.messages.length - 1];
+      const groupType: GroupMessageSummary['groupType'] = g.isOfficial
+        ? 'Official Class'
+        : g.category === 'Hackathon'
+          ? 'Project'
+          : 'Club';
+      return {
+        id: g.id,
+        groupName: g.name,
+        groupType,
+        lastSender: lastMsg?.senderName ?? g.createdBy,
+        lastMessage: lastMsg?.text ?? g.description,
+        timestamp: lastMsg?.timestamp ?? 'New',
+        unreadCount: g.unreadCount,
+        memberCount: g.members.length,
+      };
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Role-Isolated Dashboard Payload Builders
 // ---------------------------------------------------------------------------
 function buildStudentPayload(user: AuthUser): StudentDashboardPayload {
-  const registeredSet = studentRegisteredEvents.get(user.id) ?? new Set<string>();
-  const eventsWithState = campusEvents.map((evt) => ({
+  const registeredIds = new Set(campusState.eventRegistrations[user.id] ?? []);
+  const eventsWithState = campusState.events.map((evt) => ({
     ...evt,
-    isRegistered: registeredSet.has(evt.id),
+    isRegistered: registeredIds.has(evt.id),
   }));
 
-  const totalAttended = studentAttendance.reduce((sum, s) => sum + s.attended, 0);
-  const totalClasses = studentAttendance.reduce((sum, s) => sum + s.total, 0);
-  const overallAttendance = totalClasses > 0 ? Number(((totalAttended / totalClasses) * 100).toFixed(1)) : 0;
-  const upcomingAssignments = assignmentsList.filter((a) => a.status === 'Pending').length;
-  const unreadMessages = campusGroups.reduce((sum, g) => sum + g.unreadCount, 0);
+  const totalAttended = campusState.studentAttendance.reduce((sum, s) => sum + s.attended, 0);
+  const totalClasses = campusState.studentAttendance.reduce((sum, s) => sum + s.total, 0);
+  const overallAttendance = Number(getExactAttendancePercent(totalAttended, totalClasses).toFixed(2));
+  const upcomingAssignments = campusState.assignments.filter((a) => a.status === 'Pending').length;
+  const groupSummaries = buildGroupSummariesForUser(user);
+  const unreadMessages = groupSummaries.reduce((sum, g) => sum + g.unreadCount, 0);
 
+  const lowSubjects = campusState.studentAttendance.filter((s) => s.percentage < 75);
   const notifications: NotificationItem[] = [
-    {
-      id: 'ntf-1',
-      title: 'Attendance alert in CSE 3108 (DBMS)',
-      detail: 'Current attendance is 72.4%. Attend the next 3 classes to cross the 75% requirement.',
-      time: '35m ago',
-      category: 'Attendance',
-      read: false,
-    },
+    ...(lowSubjects.length > 0
+      ? [
+          {
+            id: 'ntf-low-att',
+            title: `Attendance alert in ${lowSubjects[0].courseCode} (${lowSubjects[0].percentage.toFixed(2)}%)`,
+            detail: `Attend the next ${getClassesNeededForTarget(
+              lowSubjects[0].attended,
+              lowSubjects[0].total
+            )} consecutive classes to cross the 75% requirement.`,
+            time: 'Active',
+            category: 'Attendance' as const,
+            read: false,
+          },
+        ]
+      : []),
     {
       id: 'ntf-2',
       title: 'Algorithms Problem Set due in 3 days',
@@ -1025,31 +549,36 @@ function buildStudentPayload(user: AuthUser): StudentDashboardPayload {
     stats: {
       overallAttendance,
       upcomingAssignments,
-      registeredEvents: registeredSet.size,
+      registeredEvents: registeredIds.size,
       unreadMessages,
       cgpaEstimate: 8.64,
     },
-    timetable: studentTimetable,
-    attendance: studentAttendance,
-    assignments: assignmentsList,
+    timetable: DEFAULT_TIMETABLE,
+    attendance: campusState.studentAttendance,
+    attendanceTrend: campusState.attendanceTrend,
+    attendanceHistory: campusState.attendanceHistory,
+    assignments: campusState.assignments,
     events: eventsWithState,
-    groups: campusGroups,
-    announcements,
-    marketplace: marketplaceItems.filter((m) => m.status === 'Active'),
-    lostAndFound: lostFoundItems,
+    groups: groupSummaries,
+    announcements: campusState.announcements,
+    marketplace: campusState.marketplace.filter((m) => m.status === 'Active' || m.sellerId === user.id),
+    lostAndFound: campusState.lostAndFound,
     notifications,
   };
 }
 
-function buildFacultyPayload(): FacultyDashboardPayload {
+function buildFacultyPayload(user: AuthUser): FacultyDashboardPayload {
   const avgAttendance = Number(
-    (facultyClasses.reduce((s, c) => s + c.averageAttendance, 0) / facultyClasses.length).toFixed(1)
+    (
+      campusState.facultyClasses.reduce((s, c) => s + c.averageAttendance, 0) /
+      Math.max(1, campusState.facultyClasses.length)
+    ).toFixed(1)
   );
   const notifications: NotificationItem[] = [
     {
       id: 'fntf-1',
-      title: 'CSE-5A Attendance Pending for 11:15 AM Lecture',
-      detail: 'Submit today’s roll call before 05:00 PM to sync with academic records.',
+      title: 'CSE-5B DBMS Attendance Pending',
+      detail: 'Record today’s roll call to sync updated student attendance records.',
       time: '15m ago',
       category: 'Attendance',
       read: false,
@@ -1070,42 +599,42 @@ function buildFacultyPayload(): FacultyDashboardPayload {
     authMode: 'demo',
     firebaseConnected: false,
     stats: {
-      assignedClasses: facultyClasses.length,
-      todayLectures: facultySchedule.length,
+      assignedClasses: campusState.facultyClasses.length,
+      todayLectures: FACULTY_SCHEDULE.length,
       pendingReviews: 26,
-      activeClassGroups: campusGroups.filter((g) => g.groupType === 'Official Class' || g.groupType === 'Department')
-        .length,
+      activeClassGroups: campusState.groups.filter((g) => g.isOfficial).length,
       averageAttendance: avgAttendance,
     },
-    assignedClasses: facultyClasses,
-    teachingSchedule: facultySchedule,
-    assignments: assignmentsList,
-    performance: facultyPerformance,
-    groups: campusGroups.filter((g) => g.groupType === 'Official Class' || g.groupType === 'Department'),
-    announcements,
+    assignedClasses: campusState.facultyClasses,
+    classRoster: CLASS_ROSTER,
+    teachingSchedule: FACULTY_SCHEDULE,
+    assignments: campusState.assignments,
+    performance: FACULTY_PERFORMANCE,
+    groups: buildGroupSummariesForUser(user),
+    announcements: campusState.announcements,
     notifications,
   };
 }
 
-function buildAdminPayload(): AdminDashboardPayload {
+function buildAdminPayload(user: AuthUser): AdminDashboardPayload {
   const totalStudents =
-    departmentsData.reduce((s, d) => s + d.studentsCount, 0) +
+    DEPARTMENTS_DATA.reduce((s, d) => s + d.studentsCount, 0) +
     Math.max(0, directoryRecords.filter((u) => u.role === 'student').length - 5);
-  const totalFaculty = departmentsData.reduce((s, d) => s + d.facultyCount, 0);
-  const activeGroups = departmentsData.reduce((s, d) => s + d.activeGroups, 0);
+  const totalFaculty = DEPARTMENTS_DATA.reduce((s, d) => s + d.facultyCount, 0);
+  const activeGroups = DEPARTMENTS_DATA.reduce((s, d) => s + d.activeGroups, 0) + campusState.groups.length;
   const notifications: NotificationItem[] = [
     {
       id: 'antf-1',
-      title: '1 Marketplace listing awaiting moderation',
-      detail: 'Engineering Drawing Drafter listed by Debashis Nayak (ME · Sem 3).',
+      title: `${campusState.marketplace.filter((m) => m.status === 'Pending Review').length} Marketplace listing awaiting moderation`,
+      detail: 'Review newly submitted student listings in Marketplace Moderation.',
       time: '25m ago',
       category: 'System',
       read: false,
     },
     {
       id: 'antf-2',
-      title: '2 Open Lost & Found reports',
-      detail: 'ITER Student ID Card held at Block C Security Desk.',
+      title: `${campusState.lostAndFound.filter((i) => i.status === 'Open').length} Open Lost & Found reports`,
+      detail: 'Use AI matching or Campus Security desk verification to resolve cases.',
       time: '1h ago',
       category: 'System',
       read: false,
@@ -1120,20 +649,20 @@ function buildAdminPayload(): AdminDashboardPayload {
     stats: {
       totalStudents,
       totalFaculty,
-      totalDepartments: departmentsData.length,
+      totalDepartments: DEPARTMENTS_DATA.length,
       activeGroups,
-      upcomingEvents: campusEvents.length,
-      marketplaceListings: marketplaceItems.length,
-      openLostFound: lostFoundItems.filter((i) => i.status === 'Open').length,
+      upcomingEvents: campusState.events.length,
+      marketplaceListings: campusState.marketplace.length,
+      openLostFound: campusState.lostAndFound.filter((i) => i.status === 'Open').length,
     },
-    departments: departmentsData,
+    departments: DEPARTMENTS_DATA,
     directory: directoryRecords,
-    platformActivity,
-    events: campusEvents,
-    groups: campusGroups,
-    marketplace: marketplaceItems,
-    lostAndFound: lostFoundItems,
-    announcements,
+    platformActivity: PLATFORM_ACTIVITY,
+    events: campusState.events,
+    groups: buildGroupSummariesForUser(user),
+    marketplace: campusState.marketplace,
+    lostAndFound: campusState.lostAndFound,
+    announcements: campusState.announcements,
     notifications,
   };
 }
@@ -1144,9 +673,8 @@ function buildAdminPayload(): AdminDashboardPayload {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
-  // Health & Config Status (no secrets)
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
@@ -1158,7 +686,7 @@ async function startServer() {
   });
 
   // -------------------------------------------------------------------------
-  // Auth Routes (Demo Mode Server-Backed Registration-Number Mapping)
+  // Auth Routes (Preserved)
   // -------------------------------------------------------------------------
   app.get('/api/auth/session', (req: Request, res: Response) => {
     const { token } = resolveSessionToken(req);
@@ -1189,7 +717,6 @@ async function startServer() {
 
   app.post('/api/auth/login', (req: Request, res: Response) => {
     const { role, identifier, password } = req.body ?? {};
-
     if (role !== 'student' && role !== 'faculty' && role !== 'admin') {
       res.status(400).json({ error: 'Please select a valid account role.' });
       return;
@@ -1238,7 +765,6 @@ async function startServer() {
       res.status(400).json({ error: 'Full name must be between 3 and 80 characters.' });
       return;
     }
-
     const normalizedReg = typeof registrationNumber === 'string' ? registrationNumber.trim().toUpperCase() : '';
     if (!/^[A-Z0-9]{6,16}$/.test(normalizedReg)) {
       res.status(400).json({
@@ -1246,55 +772,46 @@ async function startServer() {
       });
       return;
     }
-
     if (accountsByIdentifier.has(normalizedReg)) {
       res.status(409).json({
         error: `Registration number ${normalizedReg} is already registered. Please sign in instead.`,
       });
       return;
     }
-
     const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       res.status(400).json({ error: 'Please provide a valid college email address.' });
       return;
     }
-
     if (accountsByEmail.has(normalizedEmail)) {
       res.status(409).json({ error: 'This college email is already linked to an existing account.' });
       return;
     }
-
     if (typeof department !== 'string' || !VALID_DEPARTMENTS.has(department)) {
       res.status(400).json({ error: 'Please select a valid academic department.' });
       return;
     }
-
     const semNumber = Number(semester);
     if (!Number.isInteger(semNumber) || semNumber < 1 || semNumber > 8) {
       res.status(400).json({ error: 'Semester must be between 1 and 8.' });
       return;
     }
-
     const normalizedSection = typeof section === 'string' ? section.trim().toUpperCase() : '';
     if (!VALID_SECTIONS.has(normalizedSection)) {
       res.status(400).json({ error: 'Please select a valid section (A–F).' });
       return;
     }
-
     if (typeof password !== 'string' || password.length < 8 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
       res.status(400).json({
         error: 'Password must be at least 8 characters and include both letters and numbers.',
       });
       return;
     }
-
     if (password !== confirmPassword) {
       res.status(400).json({ error: 'Password and confirm password do not match.' });
       return;
     }
 
-    // Student role is enforced server-side — cannot be escalated by client payload
     const newStudent: AuthUser = {
       id: `usr-stu-${normalizedReg.toLowerCase()}`,
       identifier: normalizedReg,
@@ -1328,7 +845,19 @@ async function startServer() {
       status: 'Active',
     });
 
-    studentRegisteredEvents.set(newStudent.id, new Set(['evt-1']));
+    campusState.eventRegistrations[newStudent.id] = ['evt-1'];
+    // Auto-enroll new student into official batch group
+    const officialGrp = campusState.groups.find((g) => g.isOfficial);
+    if (officialGrp && !officialGrp.members.some((m) => m.id === newStudent.id)) {
+      officialGrp.members.push({
+        id: newStudent.id,
+        identifier: newStudent.identifier,
+        fullName: newStudent.fullName,
+        role: 'student',
+        department: `${newStudent.department.split(' ')[0]} · Sem ${newStudent.semester}${newStudent.section}`,
+      });
+    }
+    saveCampusState(campusState);
 
     const token = createSession(newStudent);
     setSessionCookie(req, res, token);
@@ -1344,15 +873,13 @@ async function startServer() {
 
   app.post('/api/auth/logout', (req: Request, res: Response) => {
     const { token } = resolveSessionToken(req);
-    if (token) {
-      sessions.delete(token);
-    }
+    if (token) sessions.delete(token);
     clearSessionCookie(req, res);
     res.json({ message: 'Signed out successfully.' });
   });
 
   // -------------------------------------------------------------------------
-  // Role-Authorized Campus Data Endpoints
+  // Role-Authorized Overview & Attendance Endpoints
   // -------------------------------------------------------------------------
   app.get('/api/campus/overview', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     const user = req.authUser!;
@@ -1361,34 +888,467 @@ async function startServer() {
       return;
     }
     if (user.role === 'faculty') {
-      res.json(buildFacultyPayload());
+      res.json(buildFacultyPayload(user));
       return;
     }
-    res.json(buildAdminPayload());
+    res.json(buildAdminPayload(user));
   });
 
+  app.post(
+    '/api/campus/attendance/mark',
+    requireAuth,
+    requireRole('faculty'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const { classId, presentCount, studentRecords } = req.body ?? {};
+      const target = campusState.facultyClasses.find((c) => c.id === classId);
+      if (!target) {
+        res.status(404).json({ error: 'Assigned class not found.' });
+        return;
+      }
+
+      let sessionPercent = 0;
+      let summaryCountText = '';
+
+      if (Array.isArray(studentRecords) && studentRecords.length > 0) {
+        const presentStudents = studentRecords.filter((r) => r && r.present === true);
+        sessionPercent = (presentStudents.length / studentRecords.length) * 100;
+        summaryCountText = `${presentStudents.length}/${studentRecords.length} roster students present`;
+
+        // Sync live update to Student 2301011201's attendance ledger if included in roll call
+        const aaravEntry = studentRecords.find(
+          (r) => r && typeof r.identifier === 'string' && r.identifier.toUpperCase() === '2301011201'
+        );
+        if (aaravEntry) {
+          const subjectRecord = campusState.studentAttendance.find(
+            (s) => s.courseCode === target.courseCode
+          );
+          if (subjectRecord) {
+            subjectRecord.total += 1;
+            if (aaravEntry.present) {
+              subjectRecord.attended += 1;
+            }
+            subjectRecord.percentage = Number(
+              getExactAttendancePercent(subjectRecord.attended, subjectRecord.total).toFixed(2)
+            );
+            subjectRecord.status = getAttendanceStatus(subjectRecord.attended, subjectRecord.total);
+            subjectRecord.lastUpdated = `Just now · ${req.authUser!.fullName}`;
+
+            campusState.attendanceHistory.unshift({
+              id: `ah-${Date.now()}`,
+              date: new Date().toISOString().slice(0, 10),
+              courseCode: target.courseCode,
+              courseName: target.courseName,
+              status: aaravEntry.present ? 'Present' : 'Absent',
+              markedBy: req.authUser!.fullName,
+              sessionType: target.courseName.toLowerCase().includes('lab') ? 'Lab' : 'Lecture',
+            });
+          }
+        }
+      } else {
+        const numericPresent = Number(presentCount);
+        if (!Number.isInteger(numericPresent) || numericPresent < 0 || numericPresent > target.enrolledCount) {
+          res.status(400).json({ error: `Present count must be between 0 and ${target.enrolledCount}.` });
+          return;
+        }
+        sessionPercent = (numericPresent / target.enrolledCount) * 100;
+        summaryCountText = `${numericPresent}/${target.enrolledCount} present`;
+
+        // Also update the matching student subject record proportionally for live demo sync
+        const subjectRecord = campusState.studentAttendance.find((s) => s.courseCode === target.courseCode);
+        if (subjectRecord) {
+          const markedPresent = sessionPercent >= 50;
+          subjectRecord.total += 1;
+          if (markedPresent) subjectRecord.attended += 1;
+          subjectRecord.percentage = Number(
+            getExactAttendancePercent(subjectRecord.attended, subjectRecord.total).toFixed(2)
+          );
+          subjectRecord.status = getAttendanceStatus(subjectRecord.attended, subjectRecord.total);
+          subjectRecord.lastUpdated = `Just now · ${req.authUser!.fullName}`;
+
+          campusState.attendanceHistory.unshift({
+            id: `ah-${Date.now()}`,
+            date: new Date().toISOString().slice(0, 10),
+            courseCode: target.courseCode,
+            courseName: target.courseName,
+            status: markedPresent ? 'Present' : 'Absent',
+            markedBy: req.authUser!.fullName,
+            sessionType: target.courseName.toLowerCase().includes('lab') ? 'Lab' : 'Lecture',
+          });
+        }
+      }
+
+      target.attendanceMarkedToday = true;
+      target.averageAttendance = Number(((target.averageAttendance * 4 + sessionPercent) / 5).toFixed(1));
+      saveCampusState(campusState);
+
+      res.json({
+        message: `Attendance saved for ${target.courseCode} (${target.section}): ${summaryCountText}. Student records updated.`,
+        updatedClass: target,
+      });
+    }
+  );
+
+  // -------------------------------------------------------------------------
+  // Interactive Groups & Messaging Routes
+  // -------------------------------------------------------------------------
+  app.get('/api/groups', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.json({ groups: formatGroupsForUser(req.authUser!) });
+  });
+
+  app.post('/api/groups', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const { name, description, category, isOfficial } = req.body ?? {};
+
+    if (typeof name !== 'string' || name.trim().length < 3 || name.trim().length > 60) {
+      res.status(400).json({ error: 'Group name must be between 3 and 60 characters.' });
+      return;
+    }
+    if (typeof description !== 'string' || description.trim().length < 5 || description.trim().length > 240) {
+      res.status(400).json({ error: 'Group description must be between 5 and 240 characters.' });
+      return;
+    }
+
+    // Students can only create Unofficial groups; Faculty/Admin can create Official groups
+    const allowOfficial = (user.role === 'faculty' || user.role === 'admin') && Boolean(isOfficial);
+    const allowedCategories = new Set(['Official Class', 'Department', 'Discussion', 'Hostel', 'Hackathon']);
+    const safeCategory: CampusGroup['category'] = allowOfficial
+      ? 'Official Class'
+      : allowedCategories.has(category)
+        ? (category as CampusGroup['category'])
+        : 'Discussion';
+
+    const createdAtIso = new Date().toISOString();
+    const timestamp = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+
+    const newGroup: CampusGroup = {
+      id: `grp-${Date.now()}`,
+      name: name.trim(),
+      description: description.trim(),
+      isOfficial: allowOfficial,
+      category: safeCategory,
+      createdBy: user.fullName,
+      members: [
+        {
+          id: user.id,
+          identifier: user.identifier,
+          fullName: user.fullName,
+          role: user.role,
+          department: user.semester
+            ? `${user.department.split(' ')[0]} · Sem ${user.semester}${user.section ?? ''}`
+            : user.department,
+        },
+      ],
+      messages: [
+        {
+          id: `msg-${Date.now()}`,
+          senderId: user.id,
+          senderName: user.fullName,
+          senderRole: user.role,
+          text: `Created ${allowOfficial ? 'official' : 'student'} group "${name.trim()}". Welcome everyone!`,
+          timestamp,
+          createdAtIso,
+        },
+      ],
+      unreadCount: 0,
+      isMember: true,
+    };
+
+    campusState.groups.unshift(newGroup);
+    if (!campusState.groupReadMap[user.id]) campusState.groupReadMap[user.id] = {};
+    campusState.groupReadMap[user.id][newGroup.id] = newGroup.messages.length;
+    saveCampusState(campusState);
+
+    res.status(201).json({ group: newGroup });
+  });
+
+  app.post('/api/groups/:groupId/join', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const group = campusState.groups.find((g) => g.id === req.params.groupId);
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+
+    const action = req.body?.action === 'leave' ? 'leave' : 'join';
+    const existingIdx = group.members.findIndex((m) => m.id === user.id);
+
+    if (action === 'leave') {
+      if (group.isOfficial && user.role === 'student') {
+        res.status(403).json({ error: 'You cannot leave an official assigned class group.' });
+        return;
+      }
+      if (existingIdx >= 0) {
+        group.members.splice(existingIdx, 1);
+      }
+    } else if (existingIdx === -1) {
+      group.members.push({
+        id: user.id,
+        identifier: user.identifier,
+        fullName: user.fullName,
+        role: user.role,
+        department: user.semester
+          ? `${user.department.split(' ')[0]} · Sem ${user.semester}${user.section ?? ''}`
+          : user.department,
+      });
+      if (!campusState.groupReadMap[user.id]) campusState.groupReadMap[user.id] = {};
+      campusState.groupReadMap[user.id][group.id] = group.messages.length;
+    }
+
+    saveCampusState(campusState);
+    res.json({ groups: formatGroupsForUser(user) });
+  });
+
+  app.post('/api/groups/:groupId/messages', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const group = campusState.groups.find((g) => g.id === req.params.groupId);
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+
+    const isMember =
+      group.members.some((m) => m.id === user.id) ||
+      ((user.role === 'faculty' || user.role === 'admin') && group.isOfficial);
+
+    if (!isMember) {
+      res.status(403).json({ error: 'Join this group before posting messages.' });
+      return;
+    }
+
+    if (group.isOfficial && user.role === 'student') {
+      res.status(403).json({
+        error: 'Official groups are faculty and admin announcement channels. Use an unofficial batch group for student replies.',
+      });
+      return;
+    }
+
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text || text.length > 1000) {
+      res.status(400).json({ error: 'Message must be between 1 and 1000 characters.' });
+      return;
+    }
+
+    const msg: GroupChatMessage = {
+      id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      senderId: user.id,
+      senderName: user.fullName,
+      senderRole: user.role,
+      text,
+      timestamp: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+      createdAtIso: new Date().toISOString(),
+    };
+
+    group.messages.push(msg);
+    if (!campusState.groupReadMap[user.id]) campusState.groupReadMap[user.id] = {};
+    campusState.groupReadMap[user.id][group.id] = group.messages.length;
+    saveCampusState(campusState);
+
+    res.status(201).json({ message: msg, groups: formatGroupsForUser(user) });
+  });
+
+  app.post('/api/groups/:groupId/read', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const group = campusState.groups.find((g) => g.id === req.params.groupId);
+    if (!group) {
+      res.status(404).json({ error: 'Group not found.' });
+      return;
+    }
+    if (!campusState.groupReadMap[user.id]) campusState.groupReadMap[user.id] = {};
+    campusState.groupReadMap[user.id][group.id] = group.messages.length;
+    saveCampusState(campusState);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/groups/direct-contact', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const { itemId, sellerId, sellerName, itemTitle } = req.body ?? {};
+    if (typeof sellerName !== 'string' || typeof itemTitle !== 'string') {
+      res.status(400).json({ error: 'Invalid seller inquiry details.' });
+      return;
+    }
+
+    const threadId = `grp-mkt-${String(itemId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '')}-${user.identifier}`;
+    let existing = campusState.groups.find((g) => g.id === threadId);
+    if (!existing) {
+      const nowTime = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+      existing = {
+        id: threadId,
+        name: `Marketplace · ${sellerName}`,
+        description: `Direct inquiry regarding "${itemTitle.slice(0, 80)}"`,
+        isOfficial: false,
+        category: 'Direct',
+        createdBy: user.fullName,
+        members: [
+          {
+            id: user.id,
+            identifier: user.identifier,
+            fullName: user.fullName,
+            role: user.role,
+            department: user.department,
+          },
+          {
+            id: typeof sellerId === 'string' ? sellerId : `seller-${Date.now()}`,
+            identifier: 'SELLER',
+            fullName: sellerName,
+            role: 'student',
+            department: 'ITER Campus Seller',
+          },
+        ],
+        messages: [
+          {
+            id: `msg-${Date.now()}`,
+            senderId: user.id,
+            senderName: user.fullName,
+            senderRole: user.role,
+            text: `Hi ${sellerName.split(' ')[0]}, is "${itemTitle}" still available on campus?`,
+            timestamp: nowTime,
+            createdAtIso: new Date().toISOString(),
+          },
+        ],
+        unreadCount: 0,
+        isMember: true,
+      };
+      campusState.groups.unshift(existing);
+      if (!campusState.groupReadMap[user.id]) campusState.groupReadMap[user.id] = {};
+      campusState.groupReadMap[user.id][existing.id] = existing.messages.length;
+      saveCampusState(campusState);
+    }
+
+    res.json({ groupId: existing.id, groups: formatGroupsForUser(user) });
+  });
+
+  // -------------------------------------------------------------------------
+  // Marketplace Routes
+  // -------------------------------------------------------------------------
+  app.get('/api/marketplace', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const items =
+      user.role === 'admin'
+        ? campusState.marketplace
+        : campusState.marketplace.filter((m) => m.status === 'Active' || m.sellerId === user.id);
+    res.json({
+      items,
+      wishlistIds: campusState.wishlists[user.id] ?? [],
+    });
+  });
+
+  app.post('/api/marketplace', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const { title, description, category, priceInr, condition, imageUrl, sellerContact } = req.body ?? {};
+
+    if (typeof title !== 'string' || title.trim().length < 4 || title.trim().length > 100) {
+      res.status(400).json({ error: 'Product name must be between 4 and 100 characters.' });
+      return;
+    }
+    if (typeof description !== 'string' || description.trim().length < 10 || description.trim().length > 600) {
+      res.status(400).json({ error: 'Product description must be between 10 and 600 characters.' });
+      return;
+    }
+    if (!VALID_MARKETPLACE_CATEGORIES.has(category)) {
+      res.status(400).json({ error: 'Please select a valid product category.' });
+      return;
+    }
+    const numericPrice = Number(priceInr);
+    if (!Number.isFinite(numericPrice) || numericPrice < 10 || numericPrice > 100000) {
+      res.status(400).json({ error: 'Price must be between ₹10 and ₹1,00,000.' });
+      return;
+    }
+    const safeCondition: MarketplaceItem['condition'] =
+      condition === 'Like New' || condition === 'Good' || condition === 'Used' ? condition : 'Good';
+
+    let safeImage: string | undefined;
+    try {
+      safeImage = validateUploadedImageUrl(imageUrl);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid product image.' });
+      return;
+    }
+
+    const newItem: MarketplaceItem = {
+      id: `mkt-${Date.now()}`,
+      title: title.trim(),
+      description: description.trim(),
+      category: category as MarketplaceCategory,
+      priceInr: Math.round(numericPrice),
+      condition: safeCondition,
+      sellerId: user.id,
+      sellerName: user.fullName,
+      sellerDept: user.semester
+        ? `${user.department.split(' ')[0]} · Sem ${user.semester}`
+        : user.department,
+      sellerContact:
+        typeof sellerContact === 'string' && sellerContact.trim().length > 3
+          ? sellerContact.trim().slice(0, 100)
+          : user.email,
+      listedAt: 'Just now',
+      createdAtMs: Date.now(),
+      status: 'Active',
+      imageUrl: safeImage,
+    };
+
+    campusState.marketplace.unshift(newItem);
+    saveCampusState(campusState);
+    res.status(201).json({ item: newItem });
+  });
+
+  app.post('/api/marketplace/:itemId/wishlist', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const itemId = req.params.itemId;
+    if (!campusState.marketplace.some((m) => m.id === itemId)) {
+      res.status(404).json({ error: 'Listing not found.' });
+      return;
+    }
+
+    const current = new Set(campusState.wishlists[user.id] ?? []);
+    if (current.has(itemId)) {
+      current.delete(itemId);
+    } else {
+      current.add(itemId);
+    }
+    const updated = Array.from(current);
+    campusState.wishlists[user.id] = updated;
+    saveCampusState(campusState);
+    res.json({ wishlistIds: updated });
+  });
+
+  app.delete('/api/marketplace/:itemId', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const idx = campusState.marketplace.findIndex((m) => m.id === req.params.itemId);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Listing not found.' });
+      return;
+    }
+    const item = campusState.marketplace[idx];
+    if (item.sellerId !== user.id && user.role !== 'admin') {
+      res.status(403).json({ error: 'You can only remove your own marketplace listings.' });
+      return;
+    }
+    campusState.marketplace.splice(idx, 1);
+    saveCampusState(campusState);
+    res.json({ deletedId: req.params.itemId });
+  });
+
+  // -------------------------------------------------------------------------
+  // Campus Events Routes
+  // -------------------------------------------------------------------------
   app.post(
     '/api/campus/events/toggle',
     requireAuth,
     requireRole('student'),
     (req: AuthenticatedRequest, res: Response) => {
       const { eventId } = req.body ?? {};
-      const targetEvent = campusEvents.find((e) => e.id === eventId);
+      const targetEvent = campusState.events.find((e) => e.id === eventId);
       if (!targetEvent) {
         res.status(404).json({ error: 'Campus event not found.' });
         return;
       }
 
       const userId = req.authUser!.id;
-      let userSet = studentRegisteredEvents.get(userId);
-      if (!userSet) {
-        userSet = new Set<string>();
-        studentRegisteredEvents.set(userId, userSet);
-      }
-
+      const currentSet = new Set(campusState.eventRegistrations[userId] ?? []);
       let isRegistered: boolean;
-      if (userSet.has(targetEvent.id)) {
-        userSet.delete(targetEvent.id);
+
+      if (currentSet.has(targetEvent.id)) {
+        currentSet.delete(targetEvent.id);
         targetEvent.registeredCount = Math.max(0, targetEvent.registeredCount - 1);
         isRegistered = false;
       } else {
@@ -1396,10 +1356,13 @@ async function startServer() {
           res.status(409).json({ error: 'This event has reached full capacity.' });
           return;
         }
-        userSet.add(targetEvent.id);
+        currentSet.add(targetEvent.id);
         targetEvent.registeredCount += 1;
         isRegistered = true;
       }
+
+      campusState.eventRegistrations[userId] = Array.from(currentSet);
+      saveCampusState(campusState);
 
       res.json({
         eventId: targetEvent.id,
@@ -1410,34 +1373,232 @@ async function startServer() {
   );
 
   app.post(
-    '/api/campus/attendance/mark',
+    '/api/campus/events',
     requireAuth,
-    requireRole('faculty'),
+    requireRole('admin'),
     (req: AuthenticatedRequest, res: Response) => {
-      const { classId, presentCount } = req.body ?? {};
-      const target = facultyClasses.find((c) => c.id === classId);
-      if (!target) {
-        res.status(404).json({ error: 'Assigned class not found.' });
+      const { title, description, organizer, date, time, venue, category, capacity } = req.body ?? {};
+      if (typeof title !== 'string' || title.trim().length < 5) {
+        res.status(400).json({ error: 'Event title must be at least 5 characters.' });
+        return;
+      }
+      const cap = Number(capacity);
+      if (!Number.isInteger(cap) || cap < 10 || cap > 2000) {
+        res.status(400).json({ error: 'Capacity must be between 10 and 2000.' });
         return;
       }
 
-      const numericPresent = Number(presentCount);
-      if (!Number.isInteger(numericPresent) || numericPresent < 0 || numericPresent > target.enrolledCount) {
-        res.status(400).json({ error: `Present count must be between 0 and ${target.enrolledCount}.` });
-        return;
-      }
+      const allowedCategories = new Set(['Technical', 'Cultural', 'Workshop', 'Placement', 'Sports']);
+      const safeCat = allowedCategories.has(category)
+        ? (category as CampusEvent['category'])
+        : 'Technical';
 
-      const sessionPercent = (numericPresent / target.enrolledCount) * 100;
-      target.attendanceMarkedToday = true;
-      target.averageAttendance = Number(((target.averageAttendance * 4 + sessionPercent) / 5).toFixed(1));
+      const newEvt: CampusEvent = {
+        id: `evt-${Date.now()}`,
+        title: title.trim(),
+        description:
+          typeof description === 'string' && description.trim().length >= 10
+            ? description.trim()
+            : 'Official ITER, SOA University campus event.',
+        organizer: typeof organizer === 'string' && organizer.trim() ? organizer.trim() : 'ITER Administration',
+        date: typeof date === 'string' && date.trim() ? date.trim() : 'Dec 18, 2026',
+        time: typeof time === 'string' && time.trim() ? time.trim() : '10:00 AM – 01:00 PM',
+        venue: typeof venue === 'string' && venue.trim() ? venue.trim() : 'Bansuri Guru Auditorium',
+        category: safeCat,
+        registeredCount: 0,
+        capacity: cap,
+        imageKey: safeCat === 'Workshop' ? 'robotics' : safeCat === 'Placement' ? 'hackathon' : 'symposium',
+      };
 
-      res.json({
-        message: `Attendance recorded for ${target.courseCode} (${target.section}): ${numericPresent}/${target.enrolledCount} present.`,
-        updatedClass: target,
-      });
+      campusState.events.unshift(newEvt);
+      saveCampusState(campusState);
+      res.status(201).json({ event: newEvt });
     }
   );
 
+  // -------------------------------------------------------------------------
+  // Lost & Found + AI Matching Routes
+  // -------------------------------------------------------------------------
+  app.get('/api/lost-found', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.json({ items: campusState.lostAndFound });
+  });
+
+  app.post('/api/lost-found', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    const user = req.authUser!;
+    const { type, itemName, description, category, location, incidentDate, contactDetails, imageUrl } =
+      req.body ?? {};
+
+    if (type !== 'Lost' && type !== 'Found') {
+      res.status(400).json({ error: 'Report type must be Lost or Found.' });
+      return;
+    }
+    if (typeof itemName !== 'string' || itemName.trim().length < 3 || itemName.trim().length > 90) {
+      res.status(400).json({ error: 'Item title must be between 3 and 90 characters.' });
+      return;
+    }
+    if (typeof description !== 'string' || description.trim().length < 10 || description.trim().length > 600) {
+      res.status(400).json({ error: 'Description must be between 10 and 600 characters.' });
+      return;
+    }
+    if (!VALID_LOST_FOUND_CATEGORIES.has(category)) {
+      res.status(400).json({ error: 'Please select a valid item category.' });
+      return;
+    }
+    if (typeof location !== 'string' || location.trim().length < 3) {
+      res.status(400).json({ error: 'Please specify the campus location.' });
+      return;
+    }
+
+    let safeImage: string | undefined;
+    try {
+      safeImage = validateUploadedImageUrl(imageUrl);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid photo upload.' });
+      return;
+    }
+
+    const refNum = 108 + campusState.lostAndFound.length;
+    const created: LostFoundItem = {
+      id: `lf-${Date.now()}`,
+      type,
+      itemName: itemName.trim(),
+      description: description.trim(),
+      category: category as LostFoundCategory,
+      location: location.trim(),
+      incidentDate:
+        typeof incidentDate === 'string' && incidentDate.trim()
+          ? incidentDate.trim()
+          : new Date().toISOString().slice(0, 10),
+      reportedBy: `${user.fullName} (${user.identifier})`,
+      contactDetails:
+        typeof contactDetails === 'string' && contactDetails.trim().length >= 4
+          ? contactDetails.trim().slice(0, 120)
+          : user.email,
+      reportedAt: 'Just now',
+      status: 'Open',
+      referenceCode: `LF-2026-${refNum}`,
+      imageUrl: safeImage,
+    };
+
+    campusState.lostAndFound.unshift(created);
+    saveCampusState(campusState);
+    res.status(201).json({ item: created });
+  });
+
+  app.post('/api/lost-found/match', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const focusItemId = typeof req.body?.itemId === 'string' ? req.body.itemId : null;
+    const openLost = campusState.lostAndFound.filter((i) => i.type === 'Lost' && i.status === 'Open');
+    const openFound = campusState.lostAndFound.filter((i) => i.type === 'Found' && i.status === 'Open');
+
+    if (openLost.length === 0 || openFound.length === 0) {
+      res.json({ matches: [], note: 'No open Lost and Found pairs available to compare right now.' });
+      return;
+    }
+
+    const prompt = `Compare these campus Lost item reports and Found item reports based ONLY on their text descriptions, categories, locations, and dates. Identify genuine potential matches.
+${focusItemId ? `Prioritize matches involving item ID: ${focusItemId}.` : ''}
+
+LOST REPORTS:
+${openLost
+  .map(
+    (l) =>
+      `- ID: ${l.id} | Title: ${l.itemName} | Category: ${l.category} | Location: ${l.location} | Date: ${l.incidentDate} | Description: ${l.description}`
+  )
+  .join('\n')}
+
+FOUND REPORTS:
+${openFound
+  .map(
+    (f) =>
+      `- ID: ${f.id} | Title: ${f.itemName} | Category: ${f.category} | Location: ${f.location} | Date: ${f.incidentDate} | Description: ${f.description}`
+  )
+  .join('\n')}
+
+Return ONLY genuine matches (never pair unrelated items). Keep each explanation clear and under 28 words.
+Return strict JSON in this exact format:
+{"matches":[{"lostItemId":"...","foundItemId":"...","confidence":"High","explanation":"..."}]}`;
+
+    try {
+      const { text: rawText, model: modelUsed } = await generateWithModelFallback(ai, {
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'You compare text descriptions of campus Lost and Found reports. Return ONLY a JSON object with a "matches" array containing { lostItemId, foundItemId, confidence ("High"|"Medium"|"Low"), explanation }. Only include plausible matches.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              matches: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    lostItemId: { type: Type.STRING },
+                    foundItemId: { type: Type.STRING },
+                    confidence: { type: Type.STRING },
+                    explanation: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse(stripJsonFences(rawText || '{}')) as {
+        matches?: Array<{
+          lostItemId?: string;
+          foundItemId?: string;
+          confidence?: string;
+          explanation?: string;
+        }>;
+      };
+
+      const validMatches: LostFoundAiMatch[] = [];
+      for (const m of parsed.matches ?? []) {
+        const lostObj = openLost.find((l) => l.id === m.lostItemId);
+        const foundObj = openFound.find((f) => f.id === m.foundItemId);
+        if (lostObj && foundObj) {
+          const normConf = (m.confidence ?? '').trim().toLowerCase();
+          const safeConf: LostFoundAiMatch['confidence'] =
+            normConf === 'high' ? 'High' : normConf === 'medium' ? 'Medium' : 'Low';
+          validMatches.push({
+            lostItemId: lostObj.id,
+            foundItemId: foundObj.id,
+            lostItemName: lostObj.itemName,
+            foundItemName: foundObj.itemName,
+            confidence: safeConf,
+            explanation: m.explanation?.trim() || 'Description, category, and location strongly align.',
+          });
+        }
+      }
+
+      res.json({
+        matches: validMatches,
+        model: modelUsed,
+        methodNote: 'Matched using Gemini text-description analysis (does not perform photo recognition).',
+      });
+    } catch (err) {
+      console.error('Gemini lost-found match error:', err);
+      const formatted = formatGeminiError(
+        err,
+        'Gemini AI could not compare Lost & Found reports right now.'
+      );
+      res.status(formatted.status).json({ error: formatted.error });
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Announcements & Admin Moderation (Preserved + Persisted)
+  // -------------------------------------------------------------------------
   app.post(
     '/api/campus/announcements',
     requireAuth,
@@ -1473,7 +1634,8 @@ async function startServer() {
         priority: safePriority,
       };
 
-      announcements.unshift(created);
+      campusState.announcements.unshift(created);
+      saveCampusState(campusState);
       res.status(201).json({ announcement: created });
     }
   );
@@ -1486,23 +1648,25 @@ async function startServer() {
       const { targetType, itemId, action } = req.body ?? {};
 
       if (targetType === 'marketplace') {
-        const listing = marketplaceItems.find((m) => m.id === itemId);
+        const listing = campusState.marketplace.find((m) => m.id === itemId);
         if (!listing) {
           res.status(404).json({ error: 'Marketplace listing not found.' });
           return;
         }
         listing.status = action === 'flag' ? 'Flagged' : 'Active';
+        saveCampusState(campusState);
         res.json({ listing });
         return;
       }
 
       if (targetType === 'lost-found') {
-        const report = lostFoundItems.find((i) => i.id === itemId);
+        const report = campusState.lostAndFound.find((i) => i.id === itemId);
         if (!report) {
           res.status(404).json({ error: 'Lost & Found report not found.' });
           return;
         }
         report.status = action === 'reopen' ? 'Open' : 'Resolved';
+        saveCampusState(campusState);
         res.json({ report });
         return;
       }
@@ -1512,8 +1676,48 @@ async function startServer() {
   );
 
   // -------------------------------------------------------------------------
-  // Gemini AI Routes (Server-Side Only — gemini-4-hydrogen)
+  // Gemini AI Academic Suite (Server-Side Only — gemini-4-hydrogen)
   // -------------------------------------------------------------------------
+  function buildLiveStudentAcademicContext(user: AuthUser): string {
+    const totalAttended = campusState.studentAttendance.reduce((s, r) => s + r.attended, 0);
+    const totalConducted = campusState.studentAttendance.reduce((s, r) => s + r.total, 0);
+    const overallPct = getExactAttendancePercent(totalAttended, totalConducted).toFixed(2);
+
+    const subjectLines = campusState.studentAttendance
+      .map((s) => {
+        const exactPct = getExactAttendancePercent(s.attended, s.total).toFixed(2);
+        const needed = getClassesNeededForTarget(s.attended, s.total);
+        const canMiss = getMaxMissableClasses(s.attended, s.total);
+        const ruleNote =
+          needed > 0
+            ? `BELOW 75% — must attend next ${needed} consecutive classes to reach 75%`
+            : `Safe — can miss up to ${canMiss} classes while staying >= 75%`;
+        return `  * ${s.courseCode} (${s.courseName}): ${s.attended}/${s.total} attended (${exactPct}%), missed ${s.total - s.attended}, ${ruleNote}`;
+      })
+      .join('\n');
+
+    const pendingAssignments = campusState.assignments
+      .filter((a) => a.status === 'Pending')
+      .map((a) => `  * ${a.courseCode}: ${a.title} — ${a.dueLabel} (Due ${a.dueDate}, ${a.weightage})`)
+      .join('\n');
+
+    const timetableLines = DEFAULT_TIMETABLE.map(
+      (t) => `  * ${t.startTime}-${t.endTime}: ${t.courseCode} ${t.courseName} (${t.type}, ${t.room}, ${t.status})`
+    ).join('\n');
+
+    return `LIVE STUDENT ACADEMIC RECORD (${INSTITUTION.shortName}, ${INSTITUTION.academicTerm}):
+- Student: ${user.fullName} (Reg: ${user.identifier}, ${user.department}, Semester ${user.semester ?? 5}, Section ${user.section ?? 'B'})
+- Overall Attendance: ${totalAttended}/${totalConducted} classes (${overallPct}%)
+- Estimated CGPA: 8.64 / 10.0
+- Subject-wise Attendance (exact calculation, 75% minimum requirement):
+${subjectLines}
+- Pending Assignments:
+${pendingAssignments || '  * None'}
+- Today's Timetable:
+${timetableLines}
+- Key Institutional Dates: Attendance freezes Dec 11, 2026; End-Semester Practical Exams begin Dec 16, 2026; SOA TechSymposium 2026 on Dec 04 at Bansuri Guru Auditorium.`;
+  }
+
   app.post('/api/ai/briefing', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const ai = getGeminiClient();
     if (!ai) {
@@ -1528,102 +1732,77 @@ async function startServer() {
     let contextPrompt = '';
 
     if (user.role === 'student') {
-      const lowAttendance = studentAttendance.filter((s) => s.percentage < 75);
-      const pendingAssignments = assignmentsList.filter((a) => a.status === 'Pending');
-      contextPrompt = `You are Campus Buddy AI for ${INSTITUTION.shortName} (${INSTITUTION.city}).
-Student: ${user.fullName} (Reg: ${user.identifier}, ${user.department}, Semester ${user.semester}, Section ${user.section}).
-Subjects below 75% attendance: ${lowAttendance.map((s) => `${s.courseCode} ${s.courseName} (${s.percentage}%)`).join(', ') || 'None'}.
-Upcoming classes today: ${studentTimetable.filter((t) => t.status !== 'Completed').map((t) => `${t.startTime} ${t.courseCode} ${t.courseName} in ${t.room}`).join('; ')}.
-Pending assignments: ${pendingAssignments.map((a) => `${a.courseCode}: ${a.title} (${a.dueLabel})`).join('; ')}.
-Generate a crisp, executive 1-sentence daily briefing summary and exactly 3 concise actionable academic insights.`;
+      contextPrompt = `${buildLiveStudentAcademicContext(user)}\n\nGenerate a crisp 1-sentence daily briefing summary and 3 concise actionable academic insights for today.`;
     } else if (user.role === 'faculty') {
-      const pendingAttendance = facultyClasses.filter((c) => !c.attendanceMarkedToday);
-      contextPrompt = `You are Campus Buddy AI assisting Faculty at ${INSTITUTION.shortName}.
-Faculty: ${user.fullName} (${user.designation}, ${user.department}).
+      const pendingAttendance = campusState.facultyClasses.filter((c) => !c.attendanceMarkedToday);
+      contextPrompt = `Faculty: ${user.fullName} (${user.designation}, ${user.department}) at ${INSTITUTION.shortName}.
 Classes needing attendance today: ${pendingAttendance.map((c) => `${c.courseCode} ${c.section}`).join(', ') || 'All marked'}.
-Student performance snapshot: ${facultyPerformance.map((p) => `${p.section} avg ${p.avgMidSem}%, ${p.atRiskCount} at-risk`).join('; ')}.
-Generate a concise 1-sentence teaching day summary and exactly 3 actionable academic insights.`;
+Student performance snapshot: ${FACULTY_PERFORMANCE.map((p) => `${p.section} avg ${p.avgMidSem}%, ${p.atRiskCount} at-risk`).join('; ')}.
+Generate a concise 1-sentence teaching day summary and 3 actionable academic insights.`;
     } else {
-      contextPrompt = `You are Campus Buddy AI assisting Academic Administration at ${INSTITUTION.shortName}.
-Admin: ${user.fullName} (${user.designation}).
-Pending marketplace reviews: ${marketplaceItems.filter((m) => m.status === 'Pending Review').length}.
-Open Lost & Found cases: ${lostFoundItems.filter((l) => l.status === 'Open').length}.
-Departments tracked: ${departmentsData.map((d) => `${d.code} (${d.avgAttendance}% avg attendance)`).join(', ')}.
-Generate a concise 1-sentence campus operations summary and exactly 3 actionable administrative insights.`;
+      contextPrompt = `Admin: ${user.fullName} (${user.designation}) at ${INSTITUTION.shortName}.
+Pending marketplace reviews: ${campusState.marketplace.filter((m) => m.status === 'Pending Review').length}.
+Open Lost & Found cases: ${campusState.lostAndFound.filter((l) => l.status === 'Open').length}.
+Departments tracked: ${DEPARTMENTS_DATA.map((d) => `${d.code} (${d.avgAttendance}% avg attendance)`).join(', ')}.
+Generate a concise 1-sentence campus operations summary and 3 actionable administrative insights.`;
     }
 
-    const callBriefingWithRetry = async () => {
-      let lastErr: unknown = null;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          return await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: contextPrompt,
-            config: {
-              systemInstruction:
-                'Return a JSON object with a "summary" string (under 28 words) and an "insights" array of 3 objects, each having "title", "detail" (under 22 words), and "priority" ("High", "Medium", or "Info"). Be concise, scholarly, and grounded strictly in the provided context.',
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  summary: { type: Type.STRING },
-                  insights: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: { type: Type.STRING },
-                        detail: { type: Type.STRING },
-                        priority: { type: Type.STRING },
-                      },
-                    },
+    const jsonPrompt = `${contextPrompt}\n\nReturn ONLY a strict JSON object with this exact shape:\n{"summary":"1 concise sentence under 28 words","insights":[{"title":"Short title","detail":"Actionable 1-sentence detail under 22 words","priority":"High"},{"title":"...","detail":"...","priority":"Medium"},{"title":"...","detail":"...","priority":"Info"}]}`;
+
+    try {
+      const { text: rawText, model: modelUsed } = await generateWithModelFallback(ai, {
+        contents: jsonPrompt,
+        config: {
+          systemInstruction:
+            'Return ONLY a JSON object with a "summary" string (under 28 words) and an "insights" array of exactly 3 objects, each with "title", "detail" (under 22 words), and "priority" ("High", "Medium", or "Info"). Ground strictly in provided live data.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              insights: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    detail: { type: Type.STRING },
+                    priority: { type: Type.STRING },
                   },
                 },
               },
             },
-          });
-        } catch (err) {
-          lastErr = err;
-          if (attempt === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 900));
-          }
-        }
-      }
-      throw lastErr;
-    };
+          },
+        },
+      });
 
-    try {
-      const response = await callBriefingWithRetry();
-
-      const raw = (response.text ?? '{}')
-        .trim()
-        .replace(/^```json\s*/i, '')
-        .replace(/^```\s*/i, '')
-        .replace(/\s*```$/, '');
-      const parsed = JSON.parse(raw) as {
+      const parsed = JSON.parse(stripJsonFences(rawText || '{}')) as {
         summary?: string;
         insights?: Array<{ title?: string; detail?: string; priority?: string }>;
       };
 
       const payload: BriefingResponse = {
         summary: parsed.summary || 'Focus on upcoming sessions and high-priority academic deadlines today.',
-        insights: (parsed.insights ?? []).slice(0, 3).map((item) => ({
-          title: item.title || 'Academic Update',
-          detail: item.detail || 'Review your schedule for upcoming sessions.',
-          priority: item.priority === 'High' || item.priority === 'Medium' ? item.priority : 'Info',
-        })),
+        insights: (parsed.insights ?? []).slice(0, 3).map((item) => {
+          const normPri = (item.priority ?? '').trim().toLowerCase();
+          return {
+            title: item.title || 'Academic Update',
+            detail: item.detail || 'Review your schedule for upcoming sessions.',
+            priority: normPri === 'high' ? 'High' : normPri === 'medium' ? 'Medium' : 'Info',
+          };
+        }),
         generatedAt: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
-        model: 'gemini-4-hydrogen',
+        model: modelUsed,
       };
 
       res.json(payload);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unable to generate AI briefing.';
-      console.error('Gemini briefing error:', message);
-      res.status(502).json({
-        error: 'Gemini AI could not generate your briefing right now. Please try again in a moment.',
-      });
+      console.error('Gemini briefing error:', err);
+      const formatted = formatGeminiError(
+        err,
+        'Gemini AI could not generate your briefing right now.'
+      );
+      res.status(formatted.status).json({ error: formatted.error });
     }
   });
 
@@ -1637,62 +1816,59 @@ Generate a concise 1-sentence campus operations summary and exactly 3 actionable
       return;
     }
 
-    const { message, history } = req.body ?? {};
-    if (typeof message !== 'string' || !message.trim() || message.trim().length > 1500) {
-      res.status(400).json({ error: 'Please enter a message between 1 and 1500 characters.' });
+    const { message, history, mode, subject } = req.body ?? {};
+    if (typeof message !== 'string' || !message.trim() || message.trim().length > 3000) {
+      res.status(400).json({ error: 'Please enter a message between 1 and 3000 characters.' });
       return;
     }
 
     const user = req.authUser!;
+    const safeMode = mode === 'assignment' || mode === 'personal' ? mode : 'qa';
+    const safeSubject = typeof subject === 'string' && subject.trim() ? subject.trim().slice(0, 80) : '';
+
     const safeHistory = Array.isArray(history)
       ? history
-          .slice(-6)
+          .slice(-8)
           .filter(
             (h): h is { sender: 'user' | 'assistant'; text: string } =>
               h && (h.sender === 'user' || h.sender === 'assistant') && typeof h.text === 'string'
           )
-          .map((h) => `${h.sender === 'user' ? 'User' : 'Campus Buddy AI'}: ${h.text.slice(0, 600)}`)
+          .map((h) => `${h.sender === 'user' ? 'Student' : 'Campus Buddy AI'}: ${h.text.slice(0, 1200)}`)
           .join('\n')
       : '';
 
-    const systemInstruction = `You are Campus Buddy AI, the official academic companion for ${INSTITUTION.name} (${INSTITUTION.city}).
-Current authenticated user: ${user.fullName}, Role: ${user.role}, Department: ${user.department}${
-      user.semester ? `, Semester ${user.semester}, Section ${user.section}` : ''
-    }.
-Known context:
-- Today's classes for CSE-5B: Algorithms (08:30), Operating Systems (09:45), DBMS (11:15), Algorithms Lab (14:00), Engineering Economics (16:15).
-- Current attendance highlights: DBMS is at 72.4% (21/29 classes, below 75% threshold — needs next 3 consecutive classes), Computer Networks is at 78.6% (22/28), Algorithms is 90.6% (29/32).
-- Upcoming major event: SOA TechSymposium 2026 on Dec 04 at Bansuri Guru Auditorium (09:30 AM – 04:30 PM).
-- End-semester practical exams begin Dec 16; attendance freezes Dec 11.
-Answer clearly, accurately, and concisely in plain structured text without unnecessary fluff.`;
+    const modeDirectives =
+      safeMode === 'assignment'
+        ? `MODE: ASSIGNMENT SOLVER${safeSubject ? ` (${safeSubject})` : ''}.
+Provide a structured, step-by-step solution:
+1. Core Concept & Formula/Algorithm
+2. Step-by-Step Walkthrough (show work clearly, include clean code or mathematical steps where relevant)
+3. Final Answer & Complexity / Verification
+4. Brief Study Tip for exams.`
+        : safeMode === 'personal'
+          ? `MODE: PERSONAL ACADEMIC ADVISOR.
+Use the exact live attendance numbers, classes required for 75%, pending assignments, and exam dates below. Never approximate or contradict the exact figures.`
+          : `MODE: ACADEMIC TUTOR${safeSubject ? ` (${safeSubject})` : ''}.
+Give clear, accurate engineering explanations with concise examples, code snippets when helpful, and structured bullet points. If the student asks about their personal attendance, assignments, or timetable, use the live record below.`;
 
-    const prompt = safeHistory ? `${safeHistory}\nUser: ${message.trim()}` : message.trim();
+    const systemInstruction = `You are Campus Buddy Academic AI for ${INSTITUTION.name} (${INSTITUTION.city}).
+${modeDirectives}
 
-    const callChatWithRetry = async () => {
-      let lastErr: unknown = null;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          return await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: prompt,
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          });
-        } catch (err) {
-          lastErr = err;
-          if (attempt === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 750));
-          }
-        }
-      }
-      throw lastErr;
-    };
+${buildLiveStudentAcademicContext(user)}
+
+Formatting guidelines: Use clear section headings, numbered steps, concise bullet points, and fenced code blocks for code when useful. Keep tone scholarly, encouraging, and direct.`;
+
+    const prompt = safeHistory ? `${safeHistory}\nStudent: ${message.trim()}` : message.trim();
 
     try {
-      const response = await callChatWithRetry();
-      const replyText = response.text?.trim();
+      const { text: rawText, model: modelUsed } = await generateWithModelFallback(ai, {
+        contents: prompt,
+        config: {
+          systemInstruction,
+        },
+      });
+
+      const replyText = rawText.trim();
       if (!replyText) {
         res.status(502).json({
           error: 'Gemini AI returned an empty response. Please try phrasing your question again.',
@@ -1702,15 +1878,234 @@ Answer clearly, accurately, and concisely in plain structured text without unnec
 
       res.json({
         reply: replyText,
-        model: 'gemini-4-hydrogen',
+        model: modelUsed,
         timestamp: new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
       });
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'AI request failed.';
-      console.error('Gemini chat error:', errMsg);
-      res.status(502).json({
-        error: 'Gemini AI encountered an error while answering your question. Please retry.',
+      console.error('Gemini chat error:', err);
+      const formatted = formatGeminiError(
+        err,
+        'Gemini AI encountered an error while answering your question.'
+      );
+      res.status(formatted.status).json({ error: formatted.error });
+    }
+  });
+
+  app.post('/api/ai/pdf-study', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
       });
+      return;
+    }
+
+    const { fileName, base64Data, focusPrompt } = req.body ?? {};
+    if (typeof fileName !== 'string' || !fileName.trim()) {
+      res.status(400).json({ error: 'Please upload a valid PDF file.' });
+      return;
+    }
+    if (typeof base64Data !== 'string' || base64Data.length < 32) {
+      res.status(400).json({ error: 'PDF content is missing or unreadable.' });
+      return;
+    }
+    if (base64Data.length > 8_500_000) {
+      res.status(400).json({ error: 'PDF file is too large. Please upload a PDF under 6MB.' });
+      return;
+    }
+
+    const cleanBase64 = base64Data.replace(/^data:application\/pdf;base64,/i, '').trim();
+    const userFocus =
+      typeof focusPrompt === 'string' && focusPrompt.trim()
+        ? `Student focus request: ${focusPrompt.trim().slice(0, 300)}`
+        : 'Generate a concise academic summary, extract the most important exam topics, and produce clean revision notes.';
+
+    try {
+      const { text: rawText, model: modelUsed } = await generateWithModelFallback(ai, {
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: 'application/pdf',
+                data: cleanBase64,
+              },
+            },
+            {
+              text: `Analyze this uploaded university study PDF ("${fileName.trim()}"). ${userFocus}
+Return ONLY a concise JSON object matching this exact structure (no markdown fences):
+{"summary":"3 concise sentences summarizing the document","keyTopics":["Topic 1","Topic 2","Topic 3","Topic 4"],"revisionNotes":[{"heading":"Section Heading","points":["Concise point 1","Concise point 2","Concise point 3"]}],"examTips":["Tip 1","Tip 2","Tip 3"]}`,
+            },
+          ],
+        },
+        config: {
+          systemInstruction:
+            'You are an engineering university study assistant. Summarize ONLY what is actually present in the provided PDF document. Return clean structured JSON.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              keyTopics: { type: Type.ARRAY, items: { type: Type.STRING } },
+              revisionNotes: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    heading: { type: Type.STRING },
+                    points: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  },
+                },
+              },
+              examTips: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse(stripJsonFences(rawText || '{}')) as Partial<PdfStudyResponse>;
+      const payload: PdfStudyResponse = {
+        fileName: fileName.trim(),
+        summary: parsed.summary?.trim() || 'Summary generated from uploaded study material.',
+        keyTopics: Array.isArray(parsed.keyTopics) ? parsed.keyTopics.filter(Boolean).slice(0, 10) : [],
+        revisionNotes: Array.isArray(parsed.revisionNotes)
+          ? parsed.revisionNotes
+              .filter((n) => n && typeof n.heading === 'string')
+              .map((n) => ({
+                heading: n.heading,
+                points: Array.isArray(n.points) ? n.points.filter(Boolean) : [],
+              }))
+          : [],
+        examTips: Array.isArray(parsed.examTips) ? parsed.examTips.filter(Boolean).slice(0, 5) : [],
+        model: modelUsed,
+      };
+
+      res.json(payload);
+    } catch (err) {
+      console.error('Gemini PDF study error:', err);
+      const formatted = formatGeminiError(
+        err,
+        'Gemini AI could not process that PDF. Ensure it is readable and under 6MB.'
+      );
+      res.status(formatted.status).json({ error: formatted.error });
+    }
+  });
+
+  app.post('/api/ai/quiz-generate', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const { topicOrContent, pdfBase64, questionCount } = req.body ?? {};
+    const hasText = typeof topicOrContent === 'string' && topicOrContent.trim().length >= 4;
+    const hasPdf = typeof pdfBase64 === 'string' && pdfBase64.length >= 32;
+
+    if (!hasText && !hasPdf) {
+      res.status(400).json({ error: 'Provide a topic, study notes, or an uploaded PDF to generate a quiz.' });
+      return;
+    }
+
+    const count = Math.max(3, Math.min(8, Number(questionCount) || 5));
+
+    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+    if (hasPdf) {
+      if (pdfBase64.length > 8_500_000) {
+        res.status(400).json({ error: 'PDF file exceeds 6MB limit.' });
+        return;
+      }
+      parts.push({
+        inlineData: {
+          mimeType: 'application/pdf',
+          data: pdfBase64.replace(/^data:application\/pdf;base64,/i, '').trim(),
+        },
+      });
+    }
+
+    parts.push({
+      text: `Generate a university-level multiple-choice quiz with exactly ${count} questions based on the ${
+        hasPdf ? 'attached PDF document' : 'following study topic / notes'
+      }.
+${hasText ? `Material / Topic:\n${topicOrContent.trim().slice(0, 4000)}` : ''}
+
+Return ONLY a strict JSON object in this exact shape (no markdown fences, do not prefix options with A/B/C/D):
+{"title":"Quiz Title","questions":[{"question":"Question text?","options":["Option 1","Option 2","Option 3","Option 4"],"correctIndex":0,"explanation":"1-2 sentence explanation of why this option is correct."}]}
+Ensure there are exactly ${count} objects in "questions", each with exactly 4 options and an integer "correctIndex" from 0 to 3.`,
+    });
+
+    try {
+      const { text: rawText, model: modelUsed } = await generateWithModelFallback(ai, {
+        contents: { parts },
+        config: {
+          systemInstruction:
+            'You are a university exam question author. Return strict JSON with "title" and "questions" array. Ensure every question has exactly 4 options and a valid correctIndex between 0 and 3.',
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    question: { type: Type.STRING },
+                    options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    correctIndex: { type: Type.INTEGER },
+                    explanation: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      const parsed = JSON.parse(stripJsonFences(rawText || '{}')) as {
+        title?: string;
+        questions?: Array<{
+          question?: string;
+          options?: string[];
+          correctIndex?: number;
+          explanation?: string;
+        }>;
+      };
+
+      const sanitizedQuestions = (parsed.questions ?? [])
+        .filter((q) => q && typeof q.question === 'string' && Array.isArray(q.options) && q.options.length >= 4)
+        .slice(0, count)
+        .map((q, idx) => ({
+          id: `q-${Date.now()}-${idx}`,
+          question: q.question!.trim(),
+          options: q.options!.slice(0, 4).map((o) => String(o).trim()),
+          correctIndex:
+            typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex <= 3
+              ? q.correctIndex
+              : 0,
+          explanation: q.explanation?.trim() || 'Review this concept in your course notes.',
+        }));
+
+      if (sanitizedQuestions.length === 0) {
+        res.status(502).json({ error: 'Gemini AI could not generate valid quiz questions. Please retry.' });
+        return;
+      }
+
+      const payload: QuizGenerateResponse = {
+        title: parsed.title?.trim() || 'Campus Buddy Practice Quiz',
+        questions: sanitizedQuestions,
+        model: modelUsed,
+      };
+
+      res.json(payload);
+    } catch (err) {
+      console.error('Gemini quiz generation error:', err);
+      const formatted = formatGeminiError(
+        err,
+        'Gemini AI could not generate a quiz right now.'
+      );
+      res.status(formatted.status).json({ error: formatted.error });
     }
   });
 

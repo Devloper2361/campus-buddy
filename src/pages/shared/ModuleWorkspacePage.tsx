@@ -14,6 +14,7 @@ import { ArrowLeft, MapPin, Send } from 'lucide-react';
 import type {
   AnnouncementItem,
   AuthUser,
+  CampusEvent,
   RoleDashboardPayload,
 } from '../../types/campus';
 import { ROLE_NAVIGATION } from '../../config/navigation';
@@ -50,6 +51,16 @@ export function ModuleWorkspacePage({
   );
   const [annCategory, setAnnCategory] = useState<AnnouncementItem['category']>('Academic');
   const [annPriority, setAnnPriority] = useState<AnnouncementItem['priority']>('Standard');
+
+  // Admin Event creation state
+  const [evtTitle, setEvtTitle] = useState('');
+  const [evtDesc, setEvtDesc] = useState('');
+  const [evtOrganizer, setEvtOrganizer] = useState('ITER Academic Council');
+  const [evtDate, setEvtDate] = useState('28 Nov 2026');
+  const [evtTime, setEvtTime] = useState('10:00 AM – 01:00 PM');
+  const [evtVenue, setEvtVenue] = useState('Bansuri Guru Auditorium, ITER');
+  const [evtCategory, setEvtCategory] = useState<CampusEvent['category']>('Technical');
+  const [evtCapacity, setEvtCapacity] = useState('150');
 
   const navMeta = useMemo(
     () => ROLE_NAVIGATION[user.role].find((item) => item.id === routeId),
@@ -110,6 +121,41 @@ export function ModuleWorkspacePage({
       await onRefresh();
     } catch {
       setNotice('Unable to update moderation status.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCreateEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setNotice(null);
+    const cap = Number(evtCapacity);
+    if (evtTitle.trim().length < 4 || evtDesc.trim().length < 10) {
+      setNotice('Provide an event title (4+ chars) and description (10+ chars).');
+      return;
+    }
+    if (!Number.isFinite(cap) || cap < 10 || cap > 2000) {
+      setNotice('Event capacity must be between 10 and 2000 seats.');
+      return;
+    }
+    setBusyId('create-evt');
+    try {
+      await apiClient.createCampusEvent({
+        title: evtTitle.trim(),
+        description: evtDesc.trim(),
+        organizer: evtOrganizer.trim(),
+        date: evtDate.trim(),
+        time: evtTime.trim(),
+        venue: evtVenue.trim(),
+        category: evtCategory,
+        capacity: Math.round(cap),
+      });
+      setEvtTitle('');
+      setEvtDesc('');
+      setNotice('Campus event published and immediately open for student registration.');
+      await onRefresh();
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'Unable to create event.');
     } finally {
       setBusyId(null);
     }
@@ -811,25 +857,163 @@ export function ModuleWorkspacePage({
 
       if (routeId === 'events-management') {
         return (
-          <SectionPanel
-            title="Campus Events & Auditorium Schedule"
-            subtitle="Approved institutional events across ITER venues"
-            bodyClassName="divide-y divide-slate-100"
-          >
-            {data.events.map((evt) => (
-              <div key={evt.id} className="flex flex-col justify-between gap-2 px-5 py-4 sm:flex-row sm:items-center">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <SectionPanel
+              title="Publish New Campus Event"
+              subtitle="Students can immediately discover and reserve seats"
+              className="lg:col-span-5"
+              bodyClassName="p-5"
+            >
+              <form onSubmit={handleCreateEvent} className="space-y-3">
                 <div>
-                  <p className="text-sm font-semibold text-navy-900">{evt.title}</p>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    {evt.organizer} · {evt.venue} · {evt.date}
-                  </p>
+                  <label htmlFor="adm-evt-title" className="block text-xs font-medium text-slate-700">
+                    Event Title
+                  </label>
+                  <input
+                    id="adm-evt-title"
+                    type="text"
+                    required
+                    value={evtTitle}
+                    onChange={(e) => setEvtTitle(e.target.value)}
+                    placeholder="e.g., Cloud Native Systems Workshop"
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-navy-900 focus:border-electric-600 focus:outline-none"
+                  />
                 </div>
-                <span className="font-mono text-xs font-semibold text-navy-900 tabular-nums">
-                  {evt.registeredCount}/{evt.capacity} registered
-                </span>
-              </div>
-            ))}
-          </SectionPanel>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="adm-evt-cat" className="block text-xs font-medium text-slate-700">
+                      Category
+                    </label>
+                    <select
+                      id="adm-evt-cat"
+                      value={evtCategory}
+                      onChange={(e) => setEvtCategory(e.target.value as CampusEvent['category'])}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-navy-900"
+                    >
+                      <option value="Technical">Technical</option>
+                      <option value="Workshop">Workshop</option>
+                      <option value="Placement">Placement</option>
+                      <option value="Cultural">Cultural</option>
+                      <option value="Sports">Sports</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label htmlFor="adm-evt-cap" className="block text-xs font-medium text-slate-700">
+                      Seat Capacity
+                    </label>
+                    <input
+                      id="adm-evt-cap"
+                      type="number"
+                      min={10}
+                      max={2000}
+                      required
+                      value={evtCapacity}
+                      onChange={(e) => setEvtCapacity(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-navy-900 tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="adm-evt-date" className="block text-xs font-medium text-slate-700">
+                      Date
+                    </label>
+                    <input
+                      id="adm-evt-date"
+                      type="text"
+                      required
+                      value={evtDate}
+                      onChange={(e) => setEvtDate(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-navy-900"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="adm-evt-time" className="block text-xs font-medium text-slate-700">
+                      Time
+                    </label>
+                    <input
+                      id="adm-evt-time"
+                      type="text"
+                      required
+                      value={evtTime}
+                      onChange={(e) => setEvtTime(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-navy-900"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="adm-evt-org" className="block text-xs font-medium text-slate-700">
+                    Organizer / Club
+                  </label>
+                  <input
+                    id="adm-evt-org"
+                    type="text"
+                    required
+                    value={evtOrganizer}
+                    onChange={(e) => setEvtOrganizer(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-navy-900"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="adm-evt-venue" className="block text-xs font-medium text-slate-700">
+                    Venue
+                  </label>
+                  <input
+                    id="adm-evt-venue"
+                    type="text"
+                    required
+                    value={evtVenue}
+                    onChange={(e) => setEvtVenue(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-navy-900"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="adm-evt-desc" className="block text-xs font-medium text-slate-700">
+                    Description
+                  </label>
+                  <textarea
+                    id="adm-evt-desc"
+                    rows={3}
+                    required
+                    value={evtDesc}
+                    onChange={(e) => setEvtDesc(e.target.value)}
+                    placeholder="Agenda, eligibility, and prerequisites..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-navy-900 focus:border-electric-600 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busyId === 'create-evt'}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-navy-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-navy-800 disabled:opacity-60"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>{busyId === 'create-evt' ? 'Publishing...' : 'Publish Campus Event'}</span>
+                </button>
+              </form>
+            </SectionPanel>
+
+            <SectionPanel
+              title="Campus Events & Auditorium Schedule"
+              subtitle="Approved institutional events across ITER venues"
+              className="lg:col-span-7"
+              bodyClassName="divide-y divide-slate-100"
+            >
+              {data.events.map((evt) => (
+                <div key={evt.id} className="flex flex-col justify-between gap-2 px-5 py-4 sm:flex-row sm:items-center">
+                  <div>
+                    <p className="text-xs font-medium text-electric-600">{evt.category}</p>
+                    <p className="text-sm font-semibold text-navy-900">{evt.title}</p>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {evt.organizer} · {evt.venue} · {evt.date} ({evt.time})
+                    </p>
+                  </div>
+                  <span className="font-mono text-xs font-semibold text-navy-900 tabular-nums shrink-0">
+                    {evt.registeredCount}/{evt.capacity} registered
+                  </span>
+                </div>
+              ))}
+            </SectionPanel>
+          </div>
         );
       }
 

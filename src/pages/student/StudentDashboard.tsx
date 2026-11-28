@@ -12,7 +12,7 @@ import {
 } from 'recharts';
 import { ArrowRight, CalendarCheck, Clock, MapPin, MessageSquare, Sparkles } from 'lucide-react';
 import type { AuthUser, StudentDashboardPayload } from '../../types/campus';
-import { CAMPUS_ASSETS } from '../../config/institution';
+import { CAMPUS_ASSETS, getEventImageSrc } from '../../config/institution';
 import { apiClient } from '../../services/api';
 import { SectionPanel, StatCard } from '../../components/ui/Primitives';
 import { SafeImage } from '../../components/ui/SafeImage';
@@ -115,7 +115,7 @@ export function StudentDashboard({ user, data, onNavigate, onRefresh }: StudentD
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Overall Attendance"
-          value={`${data.stats.overallAttendance}%`}
+          value={`${data.stats.overallAttendance.toFixed(2)}%`}
           detail={
             lowAttendanceSubjects.length > 0
               ? `${lowAttendanceSubjects.length} subject below 75% minimum`
@@ -270,7 +270,7 @@ export function StudentDashboard({ user, data, onNavigate, onRefresh }: StudentD
                             : 'font-semibold text-emerald-700'
                       }
                     >
-                      {sub.percentage.toFixed(1)}%
+                      {sub.percentage.toFixed(2)}%
                     </span>
                     <span className="ml-1.5 text-slate-400">
                       ({sub.attended}/{sub.total})
@@ -294,7 +294,7 @@ export function StudentDashboard({ user, data, onNavigate, onRefresh }: StudentD
                 {evt.featuredImage && (
                   <div className="relative mb-4 h-40 overflow-hidden rounded-lg">
                     <SafeImage
-                      src={CAMPUS_ASSETS.eventFeatured}
+                      src={getEventImageSrc(evt.imageKey)}
                       alt={evt.title}
                       className="h-full w-full object-cover"
                       fallbackLabel="SOA TechSymposium"
@@ -481,26 +481,26 @@ export function StudentDashboard({ user, data, onNavigate, onRefresh }: StudentD
           >
             {data.marketplace.slice(0, 3).map((item) => (
               <div key={item.id} className="p-4">
-                {item.featuredImage && (
-                  <div className="mb-3 h-32 overflow-hidden rounded-lg border border-slate-100">
+                <div className="flex items-start gap-3">
+                  <div className="h-14 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-100 bg-slate-100">
                     <SafeImage
-                      src={CAMPUS_ASSETS.marketplaceFeatured}
+                      src={item.imageUrl ?? CAMPUS_ASSETS.marketplaceFeatured}
                       alt={item.title}
                       className="h-full w-full object-cover"
-                      fallbackLabel="Textbook & Calculator"
+                      fallbackLabel={item.category}
                     />
                   </div>
-                )}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-navy-900">{item.title}</p>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="line-clamp-2 text-xs font-semibold text-navy-900">{item.title}</p>
+                      <span className="shrink-0 font-mono text-xs font-bold text-navy-900 tabular-nums">
+                        ₹{item.priceInr.toLocaleString('en-IN')}
+                      </span>
+                    </div>
                     <p className="mt-1 text-[11px] text-slate-500">
                       {item.condition} · {item.sellerName} ({item.sellerDept})
                     </p>
                   </div>
-                  <span className="shrink-0 font-mono text-sm font-semibold text-navy-900 tabular-nums">
-                    ₹{item.priceInr.toLocaleString('en-IN')}
-                  </span>
                 </div>
               </div>
             ))}
