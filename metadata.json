@@ -1,0 +1,6 @@
+{
+  "name": "Campus Buddy",
+  "description": "Your Campus. Your Community. Your Companion. An intelligent college ecosystem uniting academics, attendance management, campus communication, marketplace, events, and Gemini AI assistance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
